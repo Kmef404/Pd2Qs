@@ -187,7 +187,7 @@ class MainApp(QObject):
         if not info.get("asset"):
             toast.set_text(
                 "%s 有新版本" % APP_TITLE,
-                "仓库已更新到 %s，点这里打开仓库查看" % info.get("version", ""),
+                "仓库有更新，点这里打开仓库查看",
             )
             toast.pop()
             return

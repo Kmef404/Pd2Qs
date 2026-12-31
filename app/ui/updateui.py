@@ -63,7 +63,9 @@ class UpdateDialog(QWidget):
         icon = QLabel()
         icon.setPixmap(make_app_icon().pixmap(QSize(22, 22)))
         head.addWidget(icon)
-        title = QLabel("发现新版本 v%s" % info.get("version", ""))
+        has_pkg = bool(info.get("asset"))
+        title_text = "发现新版本 v%s" % info.get("version", "") if has_pkg else "GitHub 仓库有更新"
+        title = QLabel(title_text)
         title.setObjectName("UpdTitle")
         head.addWidget(title)
         head.addStretch(1)
@@ -75,10 +77,14 @@ class UpdateDialog(QWidget):
         head.addWidget(close)
         lay.addLayout(head)
 
-        sub = QLabel(
-            "当前版本 %s  ·  %s"
-            % (APP_VERSION, "有新版本可自动更新" if info.get("asset") else "仓库有更新，暂未提供安装包")
-        )
+        if has_pkg:
+            sub_text = "当前版本 %s  ·  有新版本可自动更新" % APP_VERSION
+        else:
+            sub_text = "当前版本 %s  ·  源码已更新到 %s，暂未提供安装包" % (
+                APP_VERSION,
+                info.get("version") or "最新",
+            )
+        sub = QLabel(sub_text)
         sub.setObjectName("UpdSub")
         lay.addWidget(sub)
 
