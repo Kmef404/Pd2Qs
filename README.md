@@ -74,6 +74,24 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 设置页最上面打开「开机自启」开关，再点右侧的「应用」即可。等价于在注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` 里写一项 `Pd2QShot = "<程序路径>" --tray`，开机只驻留托盘，功能照常可用。想取消就关掉开关再点应用。
 
+## 在线更新
+
+程序内置 GitHub 在线更新，仓库是 <https://github.com/Kmef404/Pd2Qs>，当前版本号写在 `app/version_info.py`。
+
+- 主界面打开后 2.5 秒自动检查一次；`--tray` 常驻托盘时 6 秒后静默检查。
+- 主界面在用的时候发现新版本：弹窗写明版本号和更新说明，点「立即更新」开始下载，进度条显示已下载和总量，下完自动替换 exe 并重启。
+- 托盘静默态发现新版本：桌面右下角弹一条提示，同时在后台静默下载，更新完自动重启回托盘。
+- 设置页可以关掉「启动时自动检查」，也可以点「检查更新」手动查一次。
+
+检查顺序：先看仓库最新的 release（`releases/latest`），tag 写成 `v1.1.0` 这种，比内置版本新才算有更新，release 正文当更新说明，附件里优先取 `.exe`，其次取 `.zip`；仓库还没有 release 时退到看最新 commit，和打包时写进 `BUILD_SHA` 的短 sha 比对，这种情况只提示仓库已更新、不自动替换。
+
+发版流程：
+
+1. 改 `app/version_info.py` 里的 `APP_VERSION`。`build.ps1` 打包时会自动把 `BUILD_SHA` 写成当前 git 短 sha，打完自动恢复成 `dev`，不用手动改。
+2. `powershell -ExecutionPolicy Bypass -File build.ps1` 打包，产物 `dist\Pd2QShot.exe`。
+3. 在仓库 Releases 里新建 tag `v<新版本号>`，正文写更新内容，把 exe 作为附件传上去。
+4. 老版本下次启动就会提示并自动更新。
+
 ## 快捷键
 
 | 功能 | 默认 |
@@ -111,6 +129,8 @@ ct2-transformers-converter --model facebook/nllb-200-distilled-600M --quantizati
 ```
 main.py                 程序入口、托盘、热键、录制、拼图调度
 app/config.py           配置读写
+app/version_info.py     版本号与打包时的 commit 短 sha
+app/update.py           检查 GitHub 更新、下载、解包、自替换
 app/autostart.py        开机自启（HKCU Run 键读写）
 app/hotkey.py           Win32 全局热键
 app/capture/            抓屏、窗口识别、长截图拼接与控制条
@@ -120,6 +140,7 @@ app/collage/            拼图编辑器
 app/record/             ffmpeg 录制与控制条
 app/ocr/                本地 OCR 与翻译
 app/ui/                 主界面、工具栏、设置、图标
+app/ui/updateui.py      更新弹窗与托盘更新提示
 tools/make_icon.py      用代码渲染图标并生成 assets\pd2q.ico
 ```
 

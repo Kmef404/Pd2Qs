@@ -22,7 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..autostart import apply_state, is_enabled
-from ..config import CFG, DEFAULTS
+from ..config import APP_VERSION, CFG, DEFAULTS
 
 STYLE_TMPL = """
 QLabel { color: #dededf; font-family: "Microsoft YaHei UI"; font-size: 13px; }
@@ -147,6 +147,7 @@ class NoWheelSpinBox(QSpinBox):
 class SettingsPanel(QWidget):
     saved = Signal()
     closeModeChanged = Signal()
+    checkUpdate = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -308,6 +309,26 @@ class SettingsPanel(QWidget):
         rb_win = self._reset_row(f_win)
         rb_win.clicked.connect(self._reset_win)
         root.addWidget(g_win)
+
+        g_upd = QGroupBox("在线更新")
+        f_upd = QFormLayout(g_upd)
+        f_upd.setLabelAlignment(Qt.AlignRight)
+        self.auto_update = QCheckBox("启动时自动检查 GitHub 上的新版本")
+        self.auto_update.setChecked(bool(CFG.get("auto_update", True)))
+        f_upd.addRow(QLabel(""), self.auto_update)
+        self.ver_label = QLabel("当前版本 %s" % APP_VERSION)
+        self.ver_label.setStyleSheet("color:#9a9aa5;font-size:12px;")
+        f_upd.addRow(QLabel("版本"), self.ver_label)
+        rup = QHBoxLayout()
+        rup.addStretch(1)
+        self.btn_check_update = QPushButton("检查更新")
+        self.btn_check_update.clicked.connect(self.checkUpdate.emit)
+        rup.addWidget(self.btn_check_update)
+        f_upd.addRow(QLabel(""), rup)
+        rb_upd = self._reset_row(f_upd)
+        rb_upd.clicked.connect(self._reset_upd)
+        root.addWidget(g_upd)
+
         root.addStretch(1)
 
         scroll.setWidget(inner)
@@ -409,11 +430,16 @@ class SettingsPanel(QWidget):
         self._set_combo_data(self.close_mode, DEFAULTS["close_to_tray"])
         self._hint("窗口")
 
+    def _reset_upd(self):
+        self.auto_update.setChecked(bool(DEFAULTS["auto_update"]))
+        self._hint("在线更新")
+
     def _reset_all(self):
         self._reset_hot()
         self._reset_shot()
         self._reset_rec()
         self._reset_win()
+        self._reset_upd()
         self.tip.setText("全部设置已恢复默认值，点保存设置后生效")
 
     def _browse_save(self):
@@ -446,6 +472,7 @@ class SettingsPanel(QWidget):
             "record_quality": self.quality.currentData(),
             "record_fps": self.fps.value(),
             "close_to_tray": bool(self.close_mode.currentData()),
+            "auto_update": self.auto_update.isChecked(),
         }
         seen = {}
         labels = dict(KEY_ACTIONS)

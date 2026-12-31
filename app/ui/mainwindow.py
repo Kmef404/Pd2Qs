@@ -260,6 +260,7 @@ class MainWindow(QMainWindow):
     actionRequested = Signal(str)
     settingsSaved = Signal()
     quitRequested = Signal()
+    updateCheckRequested = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -293,6 +294,7 @@ class MainWindow(QMainWindow):
         self.settings_panel = SettingsPanel()
         self.settings_panel.saved.connect(self._on_saved)
         self.settings_panel.closeModeChanged.connect(self._sync_close_tip)
+        self.settings_panel.checkUpdate.connect(self.updateCheckRequested.emit)
         wrap = QWidget()
         wl = QVBoxLayout(wrap)
         wl.setContentsMargins(18, 10, 18, 10)

@@ -1,5 +1,6 @@
 import ctypes
 import sys
+import tempfile
 from datetime import datetime
 from pathlib import Path
 
@@ -20,11 +21,12 @@ def _dpi():
 
 _dpi()
 
-from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Qt
+from PySide6.QtCore import QObject, QPoint, QRect, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QImage
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from app import update as upd
 from app.collage.window import CollageWindow
 from app.config import APP_NAME, APP_TITLE, CFG
 from app.hotkey import HotkeyManager, format_sequence
@@ -34,8 +36,44 @@ from app.record.bar import RecordBar
 from app.record.recorder import FfmpegRecorder, default_ffmpeg, default_record_dir
 from app.ui.appicon import make_app_icon
 from app.ui.mainwindow import MainWindow
+from app.ui.updateui import UpdateDialog, UpdateToast
 
 APP_KEY = "Pd2QShot.SingleInstance.v1"
+
+
+class CheckThread(QThread):
+    done = Signal(object)
+    fail = Signal(str)
+
+    def run(self):
+        try:
+            self.done.emit(upd.check())
+        except Exception as e:
+            self.fail.emit(str(e))
+
+
+class DownloadThread(QThread):
+    progress = Signal(int, int)
+    done = Signal(str)
+    fail = Signal(str)
+
+    def __init__(self, asset, parent=None):
+        super().__init__(parent)
+        self.asset = asset
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        try:
+            tmp = Path(tempfile.gettempdir()) / "Pd2QShot_update"
+            path = upd.download(
+                self.asset, tmp, lambda g, t: self.progress.emit(g, t), lambda: self._stop
+            )
+            self.done.emit(str(path))
+        except Exception as e:
+            self.fail.emit(str(e))
 
 
 class MainApp(QObject):
@@ -62,6 +100,7 @@ class MainApp(QObject):
         self.window.actionRequested.connect(self.on_action)
         self.window.settingsSaved.connect(self._on_settings_saved)
         self.window.quitRequested.connect(self.quit)
+        self.window.updateCheckRequested.connect(lambda: self.check_update(True))
 
         self.tray = QSystemTrayIcon(make_app_icon(), self)
         self.tray.setToolTip(APP_TITLE)
@@ -77,8 +116,149 @@ class MainApp(QObject):
         self.hotkeys.failed.connect(self._on_hotkey_failed)
         self.register_hotkeys()
 
+        self.update_info = None
+        self.update_dialog = None
+        self.update_toast = None
+        self.update_check_thread = None
+        self.update_download_thread = None
+        self.update_manual = False
+
         if not self.tray_only:
             self.window.show_and_raise()
+        QTimer.singleShot(2500 if not self.tray_only else 6000, self.auto_check_update)
+
+    def auto_check_update(self):
+        if not CFG.get("auto_update", True):
+            return
+        if self.update_check_thread is not None and self.update_check_thread.isRunning():
+            return
+        self.check_update(False)
+
+    def check_update(self, manual=False):
+        if self.update_check_thread is not None and self.update_check_thread.isRunning():
+            if manual:
+                self.status("正在检查更新…", 3000)
+            return
+        self.update_manual = bool(manual)
+        t = CheckThread(self)
+        t.done.connect(self._on_update_checked)
+        t.fail.connect(self._on_update_failed)
+        t.finished.connect(t.deleteLater)
+        self.update_check_thread = t
+        t.start()
+        if manual:
+            self.status("正在检查更新…", 3000)
+
+    def _on_update_failed(self, msg):
+        if self.update_manual:
+            self.status(msg, 6000)
+            self.update_manual = False
+
+    def _on_update_checked(self, info):
+        self.update_info = info or {}
+        manual = self.update_manual
+        self.update_manual = False
+        kind = (info or {}).get("kind")
+        if kind not in ("release", "source"):
+            if manual:
+                self.status("已是最新版本 %s" % upd.APP_VERSION, 4000)
+            return
+        quiet = self.tray_only or not self.window.isVisible()
+        if quiet:
+            self._silent_update(info)
+        else:
+            self._show_update(info)
+
+    def _show_update(self, info):
+        if self.update_dialog is not None:
+            self.update_dialog.close()
+        dlg = UpdateDialog(info)
+        dlg.startRequested.connect(lambda: self._begin_update(info, False))
+        dlg.destroyed.connect(lambda _=None: setattr(self, "update_dialog", None))
+        self.update_dialog = dlg
+        dlg.show_center(self.window)
+
+    def _silent_update(self, info):
+        if self.update_toast is not None:
+            self.update_toast.close()
+        toast = UpdateToast()
+        toast.clicked.connect(lambda: self._open_project(info))
+        self.update_toast = toast
+        if not info.get("asset"):
+            toast.set_text(
+                "%s 有新版本" % APP_TITLE,
+                "仓库已更新到 %s，点这里打开仓库查看" % info.get("version", ""),
+            )
+            toast.pop()
+            return
+        toast.set_text("%s 有新版本" % APP_TITLE, "正在准备下载更新包")
+        toast.pop()
+        QTimer.singleShot(500, lambda: self._begin_update(info, True))
+
+    def _open_project(self, info):
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+
+        QDesktopServices.openUrl(QUrl((info or {}).get("url") or upd.PROJECT_URL))
+
+    def _begin_update(self, info, quiet):
+        asset = info.get("asset")
+        if not asset:
+            return
+        if not upd.can_self_update():
+            text = "源码运行模式不会自动替换 exe，请重新打包后再更新"
+            if quiet:
+                if self.update_toast is not None:
+                    self.update_toast.set_done(text)
+            else:
+                if self.update_dialog is not None:
+                    self.update_dialog.fail(text)
+            return
+        if self.update_download_thread is not None and self.update_download_thread.isRunning():
+            return
+        t = DownloadThread(asset, self)
+        t.progress.connect(lambda g, tt: self._on_update_progress(g, tt))
+        t.done.connect(lambda p: self._on_update_downloaded(p, quiet))
+        t.fail.connect(lambda m: self._on_update_download_failed(m, quiet))
+        t.finished.connect(t.deleteLater)
+        self.update_download_thread = t
+        t.start()
+
+    def _on_update_progress(self, got, total):
+        if self.update_dialog is not None and self.update_dialog.isVisible():
+            self.update_dialog.set_progress(got, total)
+        elif self.update_toast is not None:
+            self.update_toast.set_progress(got, total)
+
+    def _on_update_download_failed(self, msg, quiet):
+        if quiet:
+            if self.update_toast is not None:
+                self.update_toast.set_done("更新失败：%s" % msg)
+        else:
+            if self.update_dialog is not None:
+                self.update_dialog.fail(msg)
+
+    def _on_update_downloaded(self, path, quiet):
+        try:
+            exe = upd.prepare_exe(path)
+        except Exception as e:
+            self._on_update_download_failed(str(e), quiet)
+            return
+        if quiet:
+            if self.update_toast is not None:
+                self.update_toast.set_done("更新完成，正在重启")
+        else:
+            if self.update_dialog is not None:
+                self.update_dialog.finish()
+        QTimer.singleShot(1300, lambda: self._apply_update(exe))
+
+    def _apply_update(self, exe):
+        try:
+            upd.launch_updater(exe, tray_restart=self.tray_only)
+        except Exception as e:
+            self.status("无法启动更新程序：%s" % e, 6000)
+            return
+        QTimer.singleShot(400, self.quit)
 
     def _build_menu(self):
         m = QMenu()

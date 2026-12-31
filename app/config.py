@@ -3,9 +3,10 @@ import os
 import sys
 from pathlib import Path
 
+from .version_info import APP_VERSION, BUILD_SHA
+
 APP_NAME = "Pd2QShot"
 APP_TITLE = "Pd²Q摄"
-APP_VERSION = "0.1.0"
 LEGACY_NAME = "KkShot"
 
 _OVERRIDE = None
@@ -118,6 +119,8 @@ DEFAULTS = {
     "font_size": 18,
     "color": "#FF3B30",
     "first_run": True,
+    "auto_update": True,
+    "update_api": "",
 }
 
 
