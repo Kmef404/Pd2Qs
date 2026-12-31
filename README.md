@@ -46,8 +46,10 @@ pip install -r requirements.txt
 
 仓库里没有下面两样，缺了程序照样能开，只是对应功能不能用：
 
-- 录屏要 `ffmpeg.exe`：到 ffmpeg 官网或 gyan.dev 下 Windows 版，把 `ffmpeg.exe` 放到项目根目录，也可以放进 `PATH`，或者在设置里填绝对路径
-- 离线翻译要模型：见下面「离线翻译模型」一节，放到 `models\nllb`
+- 录屏要 `ffmpeg.exe`：Windows 版下载 <https://www.gyan.dev/ffmpeg/builds/>（选 `ffmpeg-release-essentials.zip`），或者 <https://github.com/BtbN/FFmpeg-Builds/releases>（选 `ffmpeg-master-latest-win64-gpl.zip`），解压后把 `bin\ffmpeg.exe` 放到项目根目录，也可以放进 `PATH`，或者在设置里填绝对路径
+- 离线翻译要模型：NLLB-200-distilled-600M 原始权重在 <https://huggingface.co/facebook/nllb-200-distilled-600M>，装好 `ctranslate2` 和 `transformers` 后按下面「离线翻译模型」一节转换一次，把结果放到 `models\nllb`
+
+`requirements.txt` 里的依赖全部走 pip 公共源，不需要额外下载别的东西：OCR 用的是 `rapidocr-onnxruntime`，模型随 pip 包一起装好；翻译推理用 `ctranslate2` 和 `sentencepiece`；抓屏用 `mss`，热键用 `pywin32`。
 
 ### 5. 启动
 
@@ -107,7 +109,7 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 ## 离线翻译模型
 
-翻译不联网，用的是 Meta 的 NLLB-200-distilled-600M，转成 ctranslate2 的 int8 格式，中英双向共用一份，约 600 MB，源语言自动识别。目录结构：
+翻译不联网，用的是 Meta 的 NLLB-200-distilled-600M（<https://huggingface.co/facebook/nllb-200-distilled-600M>），转成 ctranslate2 的 int8 格式，中英双向共用一份，约 600 MB，源语言自动识别。目录结构：
 
 ```
 models/
