@@ -5,10 +5,12 @@ if (-not (Test-Path "$root\assets\pd2q.ico")) {
 }
 $viPath = "$root\app\version_info.py"
 $viOrig = Get-Content -LiteralPath $viPath -Raw
-$sha = ""
-try { $sha = ((& git rev-parse --short HEAD) | Select-Object -First 1) } catch { $sha = "" }
+$sha = "$env:Pd2QSHA".Trim()
+if (-not $sha) {
+    try { $sha = ((& git -C $root rev-parse --short HEAD) | Select-Object -First 1) } catch { $sha = "" }
+    $sha = "$sha".Trim()
+}
 if (-not $sha) { $sha = "dev" }
-$sha = "$sha".Trim()
 $viNew = [regex]::Replace($viOrig, 'BUILD_SHA\s*=\s*"[^"]*"', ('BUILD_SHA = "' + $sha + '"'))
 Set-Content -LiteralPath $viPath -Value $viNew -Encoding utf8 -NoNewline
 Write-Output ("BUILD_SHA=" + $sha)
