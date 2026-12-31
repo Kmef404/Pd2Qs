@@ -127,15 +127,23 @@ class MainApp(QObject):
             self.window.show_and_raise()
         QTimer.singleShot(2500 if not self.tray_only else 6000, self.auto_check_update)
 
+    def _busy(self, t):
+        if t is None:
+            return False
+        try:
+            return bool(t.isRunning())
+        except RuntimeError:
+            return False
+
     def auto_check_update(self):
         if not CFG.get("auto_update", True):
             return
-        if self.update_check_thread is not None and self.update_check_thread.isRunning():
+        if self._busy(self.update_check_thread):
             return
         self.check_update(False)
 
     def check_update(self, manual=False):
-        if self.update_check_thread is not None and self.update_check_thread.isRunning():
+        if self._busy(self.update_check_thread):
             if manual:
                 self.status("正在检查更新…", 3000)
             return
@@ -144,10 +152,14 @@ class MainApp(QObject):
         t.done.connect(self._on_update_checked)
         t.fail.connect(self._on_update_failed)
         t.finished.connect(t.deleteLater)
+        t.finished.connect(self._drop_check_thread)
         self.update_check_thread = t
         t.start()
         if manual:
             self.status("正在检查更新…", 3000)
+
+    def _drop_check_thread(self):
+        self.update_check_thread = None
 
     def _on_update_failed(self, msg):
         if self.update_manual:
@@ -214,15 +226,19 @@ class MainApp(QObject):
                 if self.update_dialog is not None:
                     self.update_dialog.fail(text)
             return
-        if self.update_download_thread is not None and self.update_download_thread.isRunning():
+        if self._busy(self.update_download_thread):
             return
         t = DownloadThread(asset, self)
         t.progress.connect(lambda g, tt: self._on_update_progress(g, tt))
         t.done.connect(lambda p: self._on_update_downloaded(p, quiet))
         t.fail.connect(lambda m: self._on_update_download_failed(m, quiet))
         t.finished.connect(t.deleteLater)
+        t.finished.connect(self._drop_download_thread)
         self.update_download_thread = t
         t.start()
+
+    def _drop_download_thread(self):
+        self.update_download_thread = None
 
     def _on_update_progress(self, got, total):
         if self.update_dialog is not None and self.update_dialog.isVisible():

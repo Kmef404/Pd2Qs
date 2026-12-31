@@ -176,6 +176,8 @@ def can_self_update():
 
 
 def launch_updater(new_exe, tray_restart=True):
+    if not can_self_update():
+        raise UpdateError("源码运行模式不支持自替换")
     target = Path(sys.executable)
     new_exe = Path(new_exe)
     tmp = Path(tempfile.gettempdir()) / "Pd2QShot_update"
