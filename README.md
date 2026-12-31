@@ -111,7 +111,9 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 ## 离线翻译模型
 
-翻译不联网，用的是 Meta 的 NLLB-200-distilled-600M（<https://huggingface.co/facebook/nllb-200-distilled-600M>），转成 ctranslate2 的 int8 格式，中英双向共用一份，约 600 MB，源语言自动识别。目录结构：
+翻译不联网，用的是 Meta 的 NLLB-200-distilled-600M（<https://huggingface.co/facebook/nllb-200-distilled-600M>），转成 ctranslate2 的 int8 格式，中英双向共用一份，约 600 MB，源语言自动识别。
+
+不想自己转的话，Release 里带了一个现成的 `nllb-models.zip`（557 MB），解压后把 `models` 文件夹放到 exe 同目录就能直接用。目录结构：
 
 ```
 models/

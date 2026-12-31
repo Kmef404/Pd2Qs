@@ -57,7 +57,7 @@ def _pick_asset(assets):
         name = str(a.get("name") or "").lower()
         if name.endswith(".exe"):
             return a
-        if name.endswith(".zip") and best is None:
+        if name.endswith(".zip") and best is None and "model" not in name:
             best = a
     return best
 
