@@ -6,3 +6,4 @@ rapidocr-onnxruntime>=1.2.3
 ctranslate2>=4.5
 sentencepiece>=0.2
 pyinstaller>=6.0
+Pillow>=10

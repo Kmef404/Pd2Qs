@@ -42,6 +42,8 @@ pip install -r requirements.txt
 
 `Pillow` 只有生成 exe 图标时才需要，缺了就 `pip install pillow`。
 
+想完全复现已经验证过的那套环境（PySide6 6.12.1、numpy 2.6.0、ctranslate2 4.9.5、onnxruntime 1.32.0 等），就改用 `requirements-lock.txt`：`pip install -r requirements-lock.txt`，里面是逐条锁定的精确版本。
+
 ### 4. 补两个不进仓库的东西
 
 仓库里没有下面两样，缺了程序照样能开，只是对应功能不能用：
