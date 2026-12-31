@@ -1,0 +1,325 @@
+from PySide6.QtCore import QPointF, QRectF, Qt
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+
+_CACHE = {}
+
+
+def _pen(p, color, w=1.6, cap=Qt.RoundCap):
+    pen = QPen(QColor(color))
+    pen.setWidthF(w)
+    pen.setCapStyle(cap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    p.setPen(pen)
+    p.setBrush(Qt.NoBrush)
+
+
+def _draw(p, name, color, s):
+    f = s / 20.0
+    _pen(p, color, 1.7 * f)
+    if name == "rect":
+        p.drawRect(QRectF(3.2 * f, 4.6 * f, 13.6 * f, 10.8 * f))
+        return
+    if name == "ellipse":
+        p.drawEllipse(QRectF(3.0 * f, 4.6 * f, 14.0 * f, 10.8 * f))
+        return
+    if name == "arrow":
+        p.drawLine(QPointF(4 * f, 16 * f), QPointF(14.4 * f, 5.6 * f))
+        path = QPainterPath(QPointF(16.4 * f, 3.6 * f))
+        path.lineTo(14.9 * f, 9.4 * f)
+        path.lineTo(10.6 * f, 5.1 * f)
+        path.closeSubpath()
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPath(path)
+        return
+    if name == "line":
+        p.drawLine(QPointF(4 * f, 16 * f), QPointF(16 * f, 4 * f))
+        return
+    if name == "poly":
+        path = QPainterPath(QPointF(3 * f, 14 * f))
+        path.lineTo(7.6 * f, 7.4 * f)
+        path.lineTo(12.2 * f, 12.4 * f)
+        path.lineTo(17 * f, 5.4 * f)
+        p.drawPath(path)
+        return
+    if name == "pen":
+        p.drawLine(QPointF(4.6 * f, 15.4 * f), QPointF(14.6 * f, 5.4 * f))
+        p.drawLine(QPointF(12.4 * f, 3.6 * f), QPointF(16.4 * f, 7.6 * f))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        path = QPainterPath(QPointF(4.6 * f, 15.4 * f))
+        path.lineTo(7.4 * f, 14.4 * f)
+        path.lineTo(5.2 * f, 12.2 * f)
+        path.closeSubpath()
+        p.drawPath(path)
+        return
+    if name == "marker":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        path = QPainterPath(QPointF(5.4 * f, 17.0 * f))
+        path.lineTo(14.0 * f, 8.4 * f)
+        path.lineTo(11.6 * f, 6.0 * f)
+        path.lineTo(3.0 * f, 14.6 * f)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.setPen(QPen(QColor(color), 1.4 * f))
+        p.drawLine(QPointF(4.6 * f, 18.4 * f), QPointF(17.6 * f, 4.0 * f))
+        return
+    if name == "text":
+        font = QFont("Segoe UI")
+        font.setPixelSize(int(14 * f))
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QPen(QColor(color)))
+        p.drawText(QRectF(0, 0, s, s), Qt.AlignCenter, "A")
+        return
+    if name == "number":
+        p.drawEllipse(QRectF(3.4 * f, 3.4 * f, 13.2 * f, 13.2 * f))
+        font = QFont("Segoe UI")
+        font.setPixelSize(int(11 * f))
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QPen(QColor(color)))
+        p.drawText(QRectF(0, 0, s, s), Qt.AlignCenter, "1")
+        return
+    if name == "mosaic":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        for i in range(3):
+            for j in range(3):
+                if (i + j) % 2 == 0:
+                    p.drawRect(QRectF((3.2 + i * 4.6) * f, (3.2 + j * 4.6) * f, 4.0 * f, 4.0 * f))
+        return
+    if name == "automosaic":
+        p.drawEllipse(QRectF(2.6 * f, 2.6 * f, 14.8 * f, 14.8 * f))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        for i in range(2):
+            for j in range(2):
+                if (i + j) % 2 == 0:
+                    p.drawRect(QRectF((7.0 + i * 3.6) * f, (7.0 + j * 3.6) * f, 3.2 * f, 3.2 * f))
+        return
+    if name == "highlight":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawRect(QRectF(2.6 * f, 8.0 * f, 14.8 * f, 5.4 * f))
+        return
+    if name == "fill":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawRect(QRectF(3.6 * f, 4.2 * f, 12.8 * f, 11.6 * f))
+        return
+    if name == "picker":
+        p.drawLine(QPointF(9.6 * f, 10.4 * f), QPointF(4.4 * f, 15.6 * f))
+        p.drawLine(QPointF(4.0 * f, 16.0 * f), QPointF(3.4 * f, 17.2 * f))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QRectF(10.2 * f, 3.6 * f, 6.4 * f, 6.4 * f))
+        return
+    if name == "undo":
+        path = QPainterPath(QPointF(6.0 * f, 7.0 * f))
+        path.lineTo(3.4 * f, 9.6 * f)
+        path.lineTo(6.0 * f, 12.2 * f)
+        p.drawPath(path)
+        p.drawLine(QPointF(3.4 * f, 9.6 * f), QPointF(12.4 * f, 9.6 * f))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawRect(QRectF(11.6 * f, 9.6 * f, 5.0 * f, 6.4 * f))
+        return
+    if name == "redo":
+        path = QPainterPath(QPointF(14.0 * f, 7.0 * f))
+        path.lineTo(16.6 * f, 9.6 * f)
+        path.lineTo(14.0 * f, 12.2 * f)
+        p.drawPath(path)
+        p.drawLine(QPointF(16.6 * f, 9.6 * f), QPointF(7.6 * f, 9.6 * f))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawRect(QRectF(3.4 * f, 9.6 * f, 5.0 * f, 6.4 * f))
+        return
+    if name == "save":
+        p.drawLine(QPointF(10 * f, 3.4 * f), QPointF(10 * f, 12.6 * f))
+        path = QPainterPath(QPointF(6.0 * f, 8.6 * f))
+        path.lineTo(10 * f, 12.6 * f)
+        path.lineTo(14 * f, 8.6 * f)
+        p.drawPath(path)
+        p.drawLine(QPointF(3.6 * f, 16.6 * f), QPointF(16.4 * f, 16.6 * f))
+        return
+    if name == "copy":
+        p.drawRect(QRectF(3.4 * f, 3.4 * f, 9.6 * f, 9.6 * f))
+        p.drawRect(QRectF(7.0 * f, 7.0 * f, 9.6 * f, 9.6 * f))
+        return
+    if name == "pin":
+        p.drawLine(QPointF(10 * f, 11.4 * f), QPointF(10 * f, 17.4 * f))
+        path = QPainterPath(QPointF(6.0 * f, 3.4 * f))
+        path.lineTo(14.0 * f, 3.4 * f)
+        path.lineTo(12.4 * f, 6.6 * f)
+        path.lineTo(12.4 * f, 11.0 * f)
+        path.lineTo(15.0 * f, 11.0 * f)
+        path.lineTo(5.0 * f, 11.0 * f)
+        path.lineTo(7.6 * f, 11.0 * f)
+        path.lineTo(7.6 * f, 6.6 * f)
+        path.closeSubpath()
+        p.setBrush(QColor(color))
+        p.drawPath(path)
+        return
+    if name == "ocr":
+        p.drawRect(QRectF(3.0 * f, 3.6 * f, 14.0 * f, 12.8 * f))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        for i in range(3):
+            p.drawRect(QRectF((5.4) * f, (7.0 + i * 2.8) * f, (9.0 - i * 2.0) * f, 1.3 * f))
+        return
+    if name == "trans":
+        font = QFont("Segoe UI")
+        font.setPixelSize(int(9 * f))
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QPen(QColor(color)))
+        p.drawText(QRectF(0, 1 * f, s, s), Qt.AlignCenter, "A")
+        font2 = QFont("Microsoft YaHei UI")
+        font2.setPixelSize(int(9 * f))
+        p.setFont(font2)
+        p.drawText(QRectF(0, -1 * f, s, s), Qt.AlignCenter, "文")
+        return
+    if name == "longshot":
+        p.drawRect(QRectF(6.4 * f, 2.6 * f, 7.2 * f, 11.0 * f))
+        p.drawLine(QPointF(10 * f, 12.4 * f), QPointF(10 * f, 17.6 * f))
+        path = QPainterPath(QPointF(7.4 * f, 15.0 * f))
+        path.lineTo(10 * f, 17.6 * f)
+        path.lineTo(12.6 * f, 15.0 * f)
+        p.drawPath(path)
+        return
+    if name == "pause":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(QRectF(6.0 * f, 4.4 * f, 3.2 * f, 11.2 * f), 1.2 * f, 1.2 * f)
+        p.drawRoundedRect(QRectF(11.0 * f, 4.4 * f, 3.2 * f, 11.2 * f), 1.2 * f, 1.2 * f)
+        return
+    if name == "play":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        path = QPainterPath(QPointF(6.6 * f, 4.2 * f))
+        path.lineTo(15.4 * f, 10.0 * f)
+        path.lineTo(6.6 * f, 15.8 * f)
+        path.closeSubpath()
+        p.drawPath(path)
+        return
+    if name == "stop":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(QRectF(5.6 * f, 5.6 * f, 8.8 * f, 8.8 * f), 1.6 * f, 1.6 * f)
+        return
+    if name == "mic":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawRoundedRect(QRectF(7.8 * f, 3.0 * f, 4.4 * f, 8.0 * f), 2.2 * f, 2.2 * f)
+        _pen(p, color, 1.6 * f)
+        path = QPainterPath(QPointF(4.6 * f, 9.4 * f))
+        path.arcTo(QRectF(4.6 * f, 5.0 * f, 10.8 * f, 10.8 * f), 180, -180)
+        p.drawPath(path)
+        p.drawLine(QPointF(10.0 * f, 14.6 * f), QPointF(10.0 * f, 17.2 * f))
+        return
+    if name == "watermark":
+        p.drawRect(QRectF(3.0 * f, 4.0 * f, 14.0 * f, 12.0 * f))
+        _pen(p, color, 1.3 * f)
+        for i, off in enumerate((5.2, 9.0, 12.8)):
+            p.drawLine(QPointF(off * f - 1.6 * f, 13.6 * f), QPointF(off * f + 2.0 * f, 6.4 * f))
+        return
+    if name == "close":
+        p.drawLine(QPointF(5.0 * f, 5.0 * f), QPointF(15.0 * f, 15.0 * f))
+        p.drawLine(QPointF(15.0 * f, 5.0 * f), QPointF(5.0 * f, 15.0 * f))
+        return
+    if name == "minimize":
+        p.drawLine(QPointF(4.6 * f, 11.0 * f), QPointF(15.4 * f, 11.0 * f))
+        return
+    if name == "maximize":
+        p.drawRect(QRectF(5.0 * f, 5.0 * f, 10.0 * f, 10.0 * f))
+        return
+    if name == "restore":
+        p.drawRect(QRectF(5.0 * f, 8.0 * f, 8.6 * f, 8.6 * f))
+        p.drawLine(QPointF(7.4 * f, 5.4 * f), QPointF(16.0 * f, 5.4 * f))
+        p.drawLine(QPointF(16.0 * f, 5.4 * f), QPointF(16.0 * f, 14.0 * f))
+        return
+    if name == "trash":
+        p.drawLine(QPointF(4.4 * f, 6.4 * f), QPointF(15.6 * f, 6.4 * f))
+        p.drawLine(QPointF(8.2 * f, 6.4 * f), QPointF(8.6 * f, 4.2 * f))
+        p.drawLine(QPointF(8.6 * f, 4.2 * f), QPointF(11.4 * f, 4.2 * f))
+        p.drawLine(QPointF(11.4 * f, 4.2 * f), QPointF(11.8 * f, 6.4 * f))
+        p.drawLine(QPointF(6.0 * f, 6.4 * f), QPointF(6.8 * f, 16.0 * f))
+        p.drawLine(QPointF(6.8 * f, 16.0 * f), QPointF(13.2 * f, 16.0 * f))
+        p.drawLine(QPointF(13.2 * f, 16.0 * f), QPointF(14.0 * f, 6.4 * f))
+        return
+    if name == "record":
+        p.drawEllipse(QRectF(4.0 * f, 4.0 * f, 12.0 * f, 12.0 * f))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QRectF(7.0 * f, 7.0 * f, 6.0 * f, 6.0 * f))
+        return
+    if name == "collage":
+        p.drawRect(QRectF(2.8 * f, 3.4 * f, 7.0 * f, 6.4 * f))
+        p.drawRect(QRectF(10.6 * f, 3.4 * f, 6.6 * f, 10.4 * f))
+        p.drawRect(QRectF(2.8 * f, 10.6 * f, 7.0 * f, 6.0 * f))
+        return
+    if name == "plus":
+        p.drawLine(QPointF(10 * f, 4.6 * f), QPointF(10 * f, 15.4 * f))
+        p.drawLine(QPointF(4.6 * f, 10 * f), QPointF(15.4 * f, 10 * f))
+        return
+    if name == "crop":
+        p.drawLine(QPointF(3.4 * f, 6.4 * f), QPointF(13.6 * f, 6.4 * f))
+        p.drawLine(QPointF(13.6 * f, 6.4 * f), QPointF(13.6 * f, 16.6 * f))
+        p.drawLine(QPointF(6.4 * f, 3.4 * f), QPointF(6.4 * f, 13.6 * f))
+        p.drawLine(QPointF(6.4 * f, 13.6 * f), QPointF(16.6 * f, 13.6 * f))
+        return
+    if name == "front":
+        p.drawLine(QPointF(3.6 * f, 4.0 * f), QPointF(16.4 * f, 4.0 * f))
+        p.drawLine(QPointF(10 * f, 17.0 * f), QPointF(10 * f, 7.4 * f))
+        path = QPainterPath(QPointF(6.2 * f, 11.2 * f))
+        path.lineTo(10 * f, 7.2 * f)
+        path.lineTo(13.8 * f, 11.2 * f)
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPath(path)
+        return
+    if name == "back":
+        p.drawLine(QPointF(3.6 * f, 16.0 * f), QPointF(16.4 * f, 16.0 * f))
+        p.drawLine(QPointF(10 * f, 3.0 * f), QPointF(10 * f, 12.6 * f))
+        path = QPainterPath(QPointF(6.2 * f, 8.8 * f))
+        path.lineTo(10 * f, 12.8 * f)
+        path.lineTo(13.8 * f, 8.8 * f)
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawPath(path)
+        return
+    if name == "settings":
+        p.drawEllipse(QRectF(4.4 * f, 4.4 * f, 11.2 * f, 11.2 * f))
+        p.drawEllipse(QRectF(8.0 * f, 8.0 * f, 4.0 * f, 4.0 * f))
+        return
+    if name == "book":
+        path = QPainterPath(QPointF(10 * f, 5.8 * f))
+        path.lineTo(3.8 * f, 4.2 * f)
+        path.lineTo(3.8 * f, 15.4 * f)
+        path.lineTo(10 * f, 17.2 * f)
+        path.lineTo(16.2 * f, 15.4 * f)
+        path.lineTo(16.2 * f, 4.2 * f)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QPointF(10 * f, 5.8 * f), QPointF(10 * f, 17.2 * f))
+        return
+
+
+def make_icon(name, color="#e9e9ec", size=20):
+    key = (name, color, size)
+    if key in _CACHE:
+        return _CACHE[key]
+    pm = QPixmap(size, size)
+    pm.fill(Qt.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.Antialiasing, True)
+    try:
+        _draw(p, name, color, size)
+    except Exception:
+        pass
+    p.end()
+    icon = QIcon(pm)
+    _CACHE[key] = icon
+    return icon

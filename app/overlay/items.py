@@ -1,0 +1,315 @@
+import math
+
+from PySide6.QtCore import QPointF, QRect, QRectF, Qt
+from PySide6.QtGui import (
+    QBrush,
+    QColor,
+    QFont,
+    QFontMetricsF,
+    QImage,
+    QPainter,
+    QPainterPath,
+    QPen,
+    QPolygonF,
+)
+
+MOSAIC_BLOCK = 14
+
+
+def new_item(kind, color, width, **kw):
+    it = {
+        "kind": kind,
+        "pts": [],
+        "color": color,
+        "w": width,
+        "alpha": 255,
+        "text": "",
+        "size": 18,
+        "bold": False,
+        "extra": {},
+    }
+    it.update(kw)
+    return it
+
+
+def text_boxes_in_image(img, threshold=128):
+    try:
+        import numpy as np
+    except Exception:
+        return []
+    if img is None or img.isNull():
+        return []
+    im = img.convertToFormat(QImage.Format_RGBA8888)
+    w, h = im.width(), im.height()
+    if w < 8 or h < 8:
+        return []
+    bpl = im.bytesPerLine()
+    buf = bytes(im.constBits())
+    arr = np.frombuffer(buf, dtype=np.uint8).reshape((h, bpl // 4, 4))
+    rgb = arr[:, :w, :3].astype(np.int16)
+    gray = (rgb[:, :, 0] * 30 + rgb[:, :, 1] * 59 + rgb[:, :, 2] * 11) // 100
+    ink = gray < threshold
+    row_ink = ink.sum(axis=1)
+    row_thr = max(1, int(w * 0.004))
+    rows = row_ink > row_thr
+    bands = []
+    start = None
+    for y in range(h):
+        if rows[y] and start is None:
+            start = y
+        elif not rows[y] and start is not None:
+            if y - start >= 4:
+                bands.append((start, y))
+            start = None
+    if start is not None and h - start >= 4:
+        bands.append((start, h))
+    boxes = []
+    for y0, y1 in bands:
+        sub = ink[y0:y1, :]
+        col_ink = sub.sum(axis=0)
+        cols = col_ink > 0
+        gap = 0
+        x_start = None
+        last = None
+        segs = []
+        for x in range(w):
+            if cols[x]:
+                if x_start is None:
+                    x_start = x
+                last = x
+                gap = 0
+            else:
+                if x_start is not None:
+                    gap += 1
+                    if gap > max(6, int((y1 - y0) * 0.8)):
+                        segs.append((x_start, last + 1))
+                        x_start = None
+                        gap = 0
+        if x_start is not None:
+            segs.append((x_start, last + 1))
+        for x0, x1 in segs:
+            if x1 - x0 >= 4:
+                boxes.append(QRect(x0, y0, x1 - x0, y1 - y0))
+    merged = []
+    for b in boxes:
+        placed = False
+        for i, m in enumerate(merged):
+            if abs(m.top() - b.top()) < max(m.height(), b.height()) and b.left() - m.right() < max(8, m.height()):
+                merged[i] = m.united(b)
+                placed = True
+                break
+        if not placed:
+            merged.append(QRect(b))
+    out = []
+    for m in merged:
+        if m.width() > 3 and m.height() > 3:
+            out.append(m)
+    return out
+
+
+def pixelate(painter, base, rect_logical, dpr, block=MOSAIC_BLOCK, strength=1.0):
+    if base is None:
+        return
+    x = int(rect_logical.x() * dpr)
+    y = int(rect_logical.y() * dpr)
+    w = max(1, int(rect_logical.width() * dpr))
+    h = max(1, int(rect_logical.height() * dpr))
+    src = base.copy(x, y, w, h)
+    if src.isNull():
+        return
+    bw = max(1, int(src.width() / block))
+    bh = max(1, int(src.height() / block))
+    small = src.scaled(bw, bh, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+    big = small.scaled(w, h, Qt.IgnoreAspectRatio, Qt.FastTransformation)
+    painter.save()
+    painter.setRenderHint(QPainter.SmoothPixmapTransform, False)
+    painter.drawImage(QRectF(rect_logical), big)
+    painter.restore()
+
+
+def _arrow_head(p0, p1, size):
+    ang = math.atan2(p1.y() - p0.y(), p1.x() - p0.x())
+    a1 = ang - math.pi / 7
+    a2 = ang + math.pi / 7
+    p2 = QPointF(p1.x() - size * math.cos(a1), p1.y() - size * math.sin(a1))
+    p3 = QPointF(p1.x() - size * math.cos(a2), p1.y() - size * math.sin(a2))
+    return QPolygonF([p1, p2, p3])
+
+
+def paint_items(painter, items, base=None, dpr=1.0):
+    for it in items:
+        try:
+            _paint_one(painter, it, base, dpr)
+        except Exception:
+            continue
+
+
+def _pen(it):
+    c = QColor(it["color"])
+    c.setAlpha(it.get("alpha", 255))
+    pen = QPen(c)
+    pen.setWidthF(max(1.0, it["w"]))
+    pen.setCapStyle(Qt.RoundCap)
+    pen.setJoinStyle(Qt.RoundJoin)
+    return pen
+
+
+def _paint_one(p, it, base, dpr):
+    k = it["kind"]
+    pts = it["pts"]
+    if not pts and k not in ("watermark",):
+        return
+    col = QColor(it["color"])
+    col.setAlpha(it.get("alpha", 255))
+
+    if k in ("rect", "ellipse", "fill", "highlight"):
+        if len(pts) < 2:
+            r = QRectF(pts[0], pts[0])
+        else:
+            r = QRectF(pts[0], pts[-1]).normalized()
+        if r.width() < 1 or r.height() < 1:
+            return
+        if k == "highlight":
+            c = QColor(it["color"])
+            c.setAlpha(int(70 * it.get("alpha", 255) / 255))
+            p.fillRect(r, c)
+            return
+        if k == "fill":
+            p.fillRect(r, col)
+            return
+        p.setPen(_pen(it))
+        p.setBrush(Qt.NoBrush)
+        if k == "rect":
+            p.drawRect(r)
+        else:
+            p.drawEllipse(r)
+        return
+
+    if k == "arrow":
+        if len(pts) < 2:
+            return
+        p0, p1 = pts[0], pts[-1]
+        p.setPen(_pen(it))
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(p0, p1)
+        p.setBrush(QBrush(col))
+        p.setPen(Qt.NoPen)
+        p.drawPolygon(_arrow_head(p0, p1, max(10.0, it["w"] * 4.2)))
+        return
+
+    if k == "line":
+        if len(pts) < 2:
+            return
+        p.setPen(_pen(it))
+        p.drawLine(pts[0], pts[-1])
+        return
+
+    if k == "poly":
+        if len(pts) < 2:
+            return
+        p.setPen(_pen(it))
+        p.setBrush(Qt.NoBrush)
+        path = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            path.lineTo(pt)
+        p.drawPath(path)
+        return
+
+    if k == "pen":
+        if len(pts) < 2:
+            return
+        p.setPen(_pen(it))
+        path = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            path.lineTo(pt)
+        p.drawPath(path)
+        return
+
+    if k == "marker":
+        if len(pts) < 2:
+            return
+        c = QColor(it["color"])
+        c.setAlpha(90)
+        pen = QPen(c)
+        pen.setWidthF(max(6.0, it["w"] * 4))
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        path = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            path.lineTo(pt)
+        p.drawPath(path)
+        return
+
+    if k == "text":
+        text = it.get("text", "")
+        if not text:
+            return
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(int(it.get("size", 18)))
+        f.setBold(bool(it.get("bold", False)))
+        p.setFont(f)
+        p.setPen(QPen(col))
+        pos = pts[0]
+        fm = QFontMetricsF(f)
+        y = pos.y() + fm.ascent()
+        for line in text.split("\n"):
+            p.drawText(QPointF(pos.x(), y), line)
+            y += fm.lineSpacing()
+        return
+
+    if k == "number":
+        text = it.get("text", "1")
+        size = max(16, int(it.get("size", 22)))
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(int(size * 0.62))
+        f.setBold(True)
+        p.setFont(f)
+        r = float(size)
+        center = pts[0]
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(col))
+        p.drawEllipse(QRectF(center.x() - r, center.y() - r, r * 2, r * 2))
+        p.setPen(QPen(QColor(255, 255, 255)))
+        p.drawText(QRectF(center.x() - r, center.y() - r, r * 2, r * 2), Qt.AlignCenter, text)
+        return
+
+    if k == "mosaic":
+        if len(pts) < 2:
+            return
+        r = QRectF(pts[0], pts[-1]).normalized()
+        pixelate(p, base, r, dpr, MOSAIC_BLOCK)
+        return
+
+    if k == "mosaic_auto":
+        boxes = it.get("extra", {}).get("boxes", [])
+        for b in boxes:
+            pixelate(p, base, QRectF(b), dpr, MOSAIC_BLOCK)
+        return
+
+    if k == "watermark":
+        text = it.get("text", "")
+        if not text:
+            return
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(int(it.get("size", 16)))
+        p.setFont(f)
+        c = QColor(it["color"])
+        c.setAlpha(int(60 * it.get("alpha", 255) / 255))
+        p.setPen(QPen(c))
+        rect = it.get("extra", {}).get("rect")
+        if rect is None:
+            return
+        step_x = max(80, int(it.get("size", 16) * len(text) * 0.9))
+        step_y = max(60, int(it.get("size", 16) * 3.2))
+        p.save()
+        p.setClipRect(rect)
+        y = rect.top()
+        while y < rect.bottom() + step_y:
+            x = rect.left()
+            while x < rect.right() + step_x:
+                p.drawText(QPointF(x, y), text)
+                x += step_x
+            y += step_y
+        p.restore()
+        return

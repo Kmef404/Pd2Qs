@@ -1,0 +1,557 @@
+import ctypes
+import sys
+from datetime import datetime
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def _dpi():
+    try:
+        ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+        return
+    except Exception:
+        pass
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        pass
+
+
+_dpi()
+
+from PySide6.QtCore import QObject, QPoint, QRect, QTimer, Qt
+from PySide6.QtGui import QAction, QGuiApplication, QImage
+from PySide6.QtNetwork import QLocalServer, QLocalSocket
+from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
+
+from app.collage.window import CollageWindow
+from app.config import APP_NAME, APP_TITLE, CFG
+from app.hotkey import HotkeyManager, format_sequence
+from app.overlay.shotwindow import ShotOverlay
+from app.pin.pinwindow import PinWindow
+from app.record.bar import RecordBar
+from app.record.recorder import FfmpegRecorder, default_ffmpeg, default_record_dir
+from app.ui.appicon import make_app_icon
+from app.ui.mainwindow import MainWindow
+
+APP_KEY = "Pd2QShot.SingleInstance.v1"
+
+
+class MainApp(QObject):
+    def __init__(self, app, tray_only=False):
+        super().__init__()
+        self.app = app
+        self.tray_only = bool(tray_only)
+        self.overlay = None
+        self.pins = []
+        self.collage = None
+        self.recorder = FfmpegRecorder(self)
+        self.recorder.stopped.connect(self._on_record_stopped)
+        self.recbar = RecordBar()
+        self.recbar.pauseToggled.connect(self.toggle_pause)
+        self.recbar.stopClicked.connect(self.stop_recording)
+        self.recbar.hideClicked.connect(self.recbar.hide)
+        self.rec_timer = QTimer(self)
+        self.rec_timer.timeout.connect(self._tick_record)
+        self.record_anchor = None
+        self._pending = ""
+
+        self.window = MainWindow()
+        self.window.setWindowIcon(make_app_icon())
+        self.window.actionRequested.connect(self.on_action)
+        self.window.settingsSaved.connect(self._on_settings_saved)
+        self.window.quitRequested.connect(self.quit)
+
+        self.tray = QSystemTrayIcon(make_app_icon(), self)
+        self.tray.setToolTip(APP_TITLE)
+        self.menu = self._build_menu()
+        self.menu.aboutToShow.connect(self._sync_menu)
+        self.menu.ensurePolished()
+        self.tray.setContextMenu(self.menu)
+        self.tray.activated.connect(self._on_tray)
+        self.tray.show()
+
+        self.hotkeys = HotkeyManager(self)
+        self.hotkeys.triggered.connect(self._on_hotkey)
+        self.hotkeys.failed.connect(self._on_hotkey_failed)
+        self.register_hotkeys()
+
+        if not self.tray_only:
+            self.window.show_and_raise()
+
+    def _build_menu(self):
+        m = QMenu()
+        m.setStyleSheet(
+            "QMenu{background:#232328;color:#e8e8ee;border:1px solid rgba(255,255,255,30);"
+            "padding:5px;}QMenu::item{padding:6px 26px;border-radius:4px;}"
+            "QMenu::item:selected{background:#2d6cff;}"
+            "QMenu::separator{height:1px;background:rgba(255,255,255,25);margin:4px 8px;}"
+        )
+        self.a_window = QAction("主界面", m)
+        self.a_window.triggered.connect(self.show_window)
+        self.a_shot = QAction("截图", m)
+        self.a_shot.triggered.connect(self.take_shot)
+        self.a_long = QAction("长截图", m)
+        self.a_long.triggered.connect(self.take_longshot)
+        self.a_ocr = QAction("屏幕识图", m)
+        self.a_ocr.triggered.connect(self.take_ocr)
+        self.a_trans = QAction("屏幕翻译", m)
+        self.a_trans.triggered.connect(self.take_translate)
+        self.a_record_full = QAction("录屏 · 全屏", m)
+        self.a_record_full.triggered.connect(self.record_fullscreen)
+        self.a_record_region = QAction("录屏 · 框选区域", m)
+        self.a_record_region.triggered.connect(self.record_region)
+        self.a_stop = QAction("停止录制", m)
+        self.a_stop.triggered.connect(self.stop_recording)
+        self.a_stop.setEnabled(False)
+        self.a_pin = QAction("贴图（剪贴板）", m)
+        self.a_pin.triggered.connect(self.pin_clipboard)
+        self.a_collage = QAction("拼图", m)
+        self.a_collage.triggered.connect(lambda: self.open_collage(None))
+        self.a_settings = QAction("设置…", m)
+        self.a_settings.triggered.connect(self.open_settings)
+        self.a_quit = QAction("退出", m)
+        self.a_quit.triggered.connect(self.quit)
+        m.addAction(self.a_window)
+        m.addSeparator()
+        m.addAction(self.a_shot)
+        m.addAction(self.a_long)
+        m.addAction(self.a_ocr)
+        m.addAction(self.a_trans)
+        m.addSeparator()
+        m.addAction(self.a_record_full)
+        m.addAction(self.a_record_region)
+        m.addAction(self.a_stop)
+        m.addSeparator()
+        m.addAction(self.a_pin)
+        m.addAction(self.a_collage)
+        m.addAction(self.a_settings)
+        m.addSeparator()
+        m.addAction(self.a_quit)
+        self._menu_base = {
+            a: a.text()
+            for a in (
+                self.a_window,
+                self.a_shot,
+                self.a_long,
+                self.a_ocr,
+                self.a_trans,
+                self.a_record_full,
+                self.a_record_region,
+                self.a_stop,
+                self.a_pin,
+                self.a_collage,
+                self.a_settings,
+                self.a_quit,
+            )
+        }
+        return m
+
+    def _sync_menu(self):
+        for a, key in (
+            (self.a_shot, "hotkey_shot"),
+            (self.a_long, "hotkey_longshot"),
+            (self.a_ocr, "hotkey_ocr"),
+            (self.a_trans, "hotkey_trans"),
+            (self.a_record_full, "hotkey_record"),
+            (self.a_pin, "hotkey_pin"),
+        ):
+            base = self._menu_base.get(a, a.text().split("\t")[0])
+            seq = CFG.get(key)
+            if seq:
+                a.setText("%s\t%s" % (base, format_sequence(seq)))
+            else:
+                a.setText(base)
+
+    def status(self, text, ms=4000):
+        if self.window is not None and self.window.isVisible():
+            self.window.set_status(text, ms)
+        else:
+            self._pending = text
+
+    def show_window(self):
+        self.window.show_and_raise()
+        if self._pending:
+            self.window.set_status(self._pending)
+            self._pending = ""
+
+    def register_hotkeys(self):
+        mapping = {}
+        for key in ("hotkey_shot", "hotkey_longshot", "hotkey_ocr", "hotkey_trans",
+                    "hotkey_record", "hotkey_pin"):
+            seq = CFG.get(key)
+            if seq:
+                mapping[key] = seq
+        self.hotkeys.start(mapping)
+        self._sync_menu()
+
+    def _on_settings_saved(self):
+        self.hotkeys.unregister_all()
+        self.register_hotkeys()
+
+    def _on_hotkey_failed(self, seqs):
+        self.status("快捷键被占用：%s，可在设置里换一个组合" % "、".join(seqs), 8000)
+
+    def _on_tray(self, reason):
+        if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
+            self.show_window()
+
+    def _on_hotkey(self, name):
+        if name == "hotkey_shot":
+            self.take_shot()
+        elif name == "hotkey_longshot":
+            self.take_longshot()
+        elif name == "hotkey_ocr":
+            self.take_ocr()
+        elif name == "hotkey_trans":
+            self.take_translate()
+        elif name == "hotkey_record":
+            if self.recorder.is_running():
+                self.stop_recording()
+            else:
+                self.record_fullscreen()
+        elif name == "hotkey_pin":
+            self.pin_clipboard()
+
+    def on_action(self, key):
+        if key == "shot":
+            self.take_shot()
+        elif key == "longshot":
+            self.take_longshot()
+        elif key == "ocr":
+            self.take_ocr()
+        elif key == "translate":
+            self.take_translate()
+        elif key == "record_full":
+            self.record_fullscreen()
+        elif key == "record_region":
+            self.record_region()
+        elif key == "stop":
+            self.stop_recording()
+        elif key == "pin":
+            self.pin_clipboard()
+        elif key == "collage":
+            self.open_collage(None)
+
+    def _hide_window(self):
+        if self.window is not None and self.window.isVisible():
+            self.window.hide()
+
+    def _spawn_overlay(self, mode):
+        try:
+            ov = ShotOverlay(mode=mode)
+        except Exception as e:
+            self.status("无法开始：%s" % e, 6000)
+            return
+        self.overlay = ov
+        ov.copied.connect(self._on_copied)
+        ov.saved.connect(self._on_saved)
+        ov.pinned.connect(self._on_pinned)
+        ov.collageRequested.connect(self.open_collage)
+        ov.cancelled.connect(self._clear_overlay)
+        ov.regionSelected.connect(self._on_region_selected)
+        ov.notify.connect(lambda t: self.status(t, 5000))
+        ov.destroyed.connect(lambda _=None: setattr(self, "overlay", None))
+        ov.start()
+
+    def take_shot(self):
+        if self.overlay is not None:
+            return
+        self._hide_window()
+        QTimer.singleShot(140, lambda: self._spawn_overlay("shot"))
+
+    def take_longshot(self):
+        if self.overlay is not None:
+            return
+        self._hide_window()
+        QTimer.singleShot(140, lambda: self._spawn_overlay("longshot"))
+
+    def take_ocr(self):
+        if self.overlay is not None:
+            return
+        self._hide_window()
+        QTimer.singleShot(140, lambda: self._spawn_overlay("ocr"))
+
+    def take_translate(self):
+        if self.overlay is not None:
+            return
+        from app.ocr.translate import has_model
+
+        if not has_model(CFG.get("translate_to") or "zh"):
+            self.status("没找到离线翻译模型，把 models 文件夹放到软件同目录后重试", 7000)
+            self.show_window()
+            self.window.goto(1)
+            return
+        self._hide_window()
+        QTimer.singleShot(140, lambda: self._spawn_overlay("translate"))
+
+    def _clear_overlay(self):
+        self.overlay = None
+
+    def _shot_dir(self):
+        d = Path(CFG.get("save_dir") or (Path.home() / "Pictures" / APP_TITLE))
+        d.mkdir(parents=True, exist_ok=True)
+        return d
+
+    def _save_image(self, img, ask=False):
+        if img.isNull():
+            return None
+        d = self._shot_dir()
+        fmt = (CFG.get("save_format") or "png").lower()
+        if ask:
+            from PySide6.QtWidgets import QFileDialog
+
+            path, _ = QFileDialog.getSaveFileName(
+                None, "保存截图", str(d / "截图.png"),
+                "PNG (*.png);;JPEG (*.jpg);;BMP (*.bmp)"
+            )
+            if not path:
+                return None
+        else:
+            path = str(d / ("截图_%s.%s" % (datetime.now().strftime("%Y%m%d_%H%M%S"), fmt)))
+        if img.save(path):
+            self._trim_history()
+            return path
+        return None
+
+    def _trim_history(self):
+        try:
+            keep = int(CFG.get("keep_history", 100) or 100)
+            files = sorted(
+                self._shot_dir().glob("截图_*"), key=lambda p: p.stat().st_mtime, reverse=True
+            )
+            for f in files[keep:]:
+                f.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+    def _on_copied(self, img):
+        QApplication.clipboard().setImage(img)
+        self._clear_overlay()
+        self.status("已复制 %d × %d 到剪贴板" % (img.width(), img.height()), 3000)
+
+    def _on_saved(self, img):
+        ask = bool(CFG.get("save_ask", False))
+        path = self._save_image(img, ask)
+        self._clear_overlay()
+        if not path:
+            return
+        if CFG.get("copy_after_save", True):
+            QApplication.clipboard().setImage(img)
+        self.status("已保存 %s  ·  %d × %d" % (Path(path).name, img.width(), img.height()), 5000)
+        if self.window.isVisible():
+            self.window.refresh_recent()
+
+    def _on_pinned(self, img):
+        self._clear_overlay()
+        self.make_pin(img)
+
+    def make_pin(self, img, dpr=None, pos=None):
+        if dpr is None:
+            dpr = QGuiApplication.primaryScreen().devicePixelRatio()
+        pw = PinWindow(img, dpr, pos)
+        pw.closed.connect(self._remove_pin)
+        self.pins.append(pw)
+        pw.show()
+        pw.raise_()
+
+    def _remove_pin(self, w):
+        try:
+            self.pins.remove(w)
+        except ValueError:
+            pass
+
+    def pin_clipboard(self):
+        cb = QApplication.clipboard()
+        img = cb.image()
+        if img.isNull():
+            self.status("剪贴板里没有图片", 3000)
+            return
+        self.make_pin(img, 1.0)
+
+    def open_collage(self, img=None):
+        if img is not None and not img.isNull():
+            win = CollageWindow(img)
+        else:
+            win = CollageWindow(None)
+        win.setWindowIcon(make_app_icon())
+        win.show()
+        win.raise_()
+        self.collage = win
+
+    def open_settings(self):
+        self.show_window()
+        self.window.goto(1)
+
+    def open_save_dir(self):
+        import os
+
+        p = self._shot_dir()
+        os.startfile(str(p))
+
+    def _virtual_physical(self):
+        screens = QGuiApplication.screens()
+        if not screens:
+            return (0, 0, 1920, 1080)
+        rect = QRect(screens[0].geometry())
+        for s in screens[1:]:
+            rect = rect.united(s.geometry())
+        dpr = screens[0].devicePixelRatio()
+        return (
+            int(round(rect.left() * dpr)),
+            int(round(rect.top() * dpr)),
+            int(round(rect.width() * dpr)),
+            int(round(rect.height() * dpr)),
+        )
+
+    def record_fullscreen(self):
+        if self.recorder.is_running():
+            self.stop_recording()
+            return
+        self.record_anchor = None
+        self._hide_window()
+        self.start_recording(self._virtual_physical(), None)
+
+    def record_region(self):
+        if self.recorder.is_running():
+            self.stop_recording()
+            return
+        if self.overlay is not None:
+            return
+        self._hide_window()
+        QTimer.singleShot(140, lambda: self._spawn_overlay("region"))
+
+    def _on_region_selected(self, rect, mode):
+        self.overlay = None
+        scr = QGuiApplication.screenAt(rect.center()) or QGuiApplication.primaryScreen()
+        dpr = scr.devicePixelRatio()
+        phys = (
+            int(round(rect.left() * dpr)),
+            int(round(rect.top() * dpr)),
+            int(round(rect.width() * dpr)),
+            int(round(rect.height() * dpr)),
+        )
+        self.record_anchor = rect
+        self.start_recording(phys, rect)
+
+    def start_recording(self, rect_phys, anchor):
+        exe = default_ffmpeg()
+        if not Path(exe).exists() and exe != "ffmpeg":
+            self.status("找不到 ffmpeg.exe，请到设置里指定路径", 8000)
+            self.show_window()
+            self.window.goto(1)
+            return
+        ok, msg = self.recorder.start(
+            rect_phys,
+            fps=int(CFG.get("record_fps", 30)),
+            quality=CFG.get("record_quality") or "high",
+            out_dir=default_record_dir(),
+        )
+        if not ok:
+            self.status("无法开始录制：%s" % msg, 6000)
+            return
+        self.a_stop.setEnabled(True)
+        self.recbar.start("%d × %d" % (rect_phys[2], rect_phys[3]), anchor)
+        self.rec_timer.start(200)
+        self.status("开始录制 %d × %d" % (rect_phys[2], rect_phys[3]), 3000)
+
+    def toggle_pause(self):
+        if not self.recorder.is_running():
+            return
+        if self.recorder.paused:
+            self.recorder.resume()
+            self.recbar.set_paused(False)
+        else:
+            self.recorder.pause()
+            self.recbar.set_paused(True)
+
+    def stop_recording(self):
+        if not self.recorder.is_running():
+            self.rec_timer.stop()
+            self.recbar.hide()
+            self.a_stop.setEnabled(False)
+            return
+        self.recorder.stop()
+
+    def _tick_record(self):
+        if not self.recorder.is_running():
+            return
+        self.recbar.set_time(self.recorder.elapsed_ms() / 1000.0)
+
+    def _on_record_stopped(self, path, ok, dur):
+        self.rec_timer.stop()
+        self.recbar.set_paused(False)
+        self.recbar.hide()
+        self.a_stop.setEnabled(False)
+        if ok:
+            self.status("录制完成 %s（%.1f 秒）" % (Path(path).name, dur), 6000)
+        else:
+            self.status("录制失败，检查 ffmpeg 与编码设置", 6000)
+        if self.window.isVisible():
+            self.window.refresh_recent()
+
+    def quit(self):
+        try:
+            self.rec_timer.stop()
+            if self.recorder.is_running():
+                self.recorder.stop()
+        except Exception:
+            pass
+        try:
+            self.hotkeys.unregister_all()
+        except Exception:
+            pass
+        try:
+            self.tray.hide()
+        except Exception:
+            pass
+        try:
+            self.window._force_quit = True
+            self.window.close()
+        except Exception:
+            pass
+        self.app.quit()
+
+
+def main():
+    tray_only = "--tray" in sys.argv
+    args = [sys.argv[0]] + [a for a in sys.argv[1:] if a != "--tray"]
+    app = QApplication(args)
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_TITLE)
+    app.setQuitOnLastWindowClosed(False)
+    app.setWindowIcon(make_app_icon())
+
+    sock = QLocalSocket()
+    sock.connectToServer(APP_KEY)
+    if sock.waitForConnected(300):
+        sock.write(b"activate")
+        sock.flush()
+        sock.waitForBytesWritten(300)
+        sock.disconnectFromServer()
+        return 0
+
+    server = QLocalServer()
+    QLocalServer.removeServer(APP_KEY)
+    server.listen(APP_KEY)
+
+    main_app = MainApp(app, tray_only=tray_only)
+
+    def _on_new_conn():
+        s = server.nextPendingConnection()
+        if s is None:
+            return
+        s.waitForReadyRead(300)
+        s.close()
+        QTimer.singleShot(0, main_app.show_window)
+
+    server.newConnection.connect(_on_new_conn)
+
+    app._kk = main_app
+    app._kk_server = server
+    return app.exec()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

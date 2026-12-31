@@ -1,0 +1,680 @@
+import os
+import time
+from datetime import datetime
+from pathlib import Path
+
+from PySide6.QtCore import QEvent, QPoint, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import QAction, QGuiApplication
+from PySide6.QtWidgets import (
+    QApplication,
+    QFrame,
+    QGridLayout,
+    QHBoxLayout,
+    QLabel,
+    QListWidget,
+    QListWidgetItem,
+    QMainWindow,
+    QMenu,
+    QPushButton,
+    QSizePolicy,
+    QStackedWidget,
+    QTextBrowser,
+    QToolButton,
+    QVBoxLayout,
+    QWidget,
+)
+
+from ..config import APP_TITLE, CFG
+from .appicon import make_app_icon
+from .icons import make_icon
+from .settings import SettingsPanel
+
+STYLE = """
+QMainWindow, QWidget#Root { background: #141418; }
+QFrame#TitleBar { background: #17171c; border-bottom: 1px solid #23232a; }
+QWidget#Nav { background: #17171c; border-right: 1px solid #23232a; }
+QLabel#Title { color: #f0f0f4; font-family: "Microsoft YaHei UI"; font-size: 14px; font-weight: 600; }
+QLabel#Sub { color: #7b7b86; font-family: "Microsoft YaHei UI"; font-size: 12px; }
+QLabel#PageTitle { color: #f0f0f4; font-family: "Microsoft YaHei UI"; font-size: 17px; font-weight: 600; }
+QLabel#CardTitle { color: #eaeaef; font-family: "Microsoft YaHei UI"; font-size: 13px; font-weight: 600; }
+QLabel#CardDesc { color: #85858f; font-family: "Microsoft YaHei UI"; font-size: 11px; }
+QLabel#Status { color: #9a9aa5; font-family: "Microsoft YaHei UI"; font-size: 12px;
+    background: #17171b; padding: 0 12px; }
+QPushButton#NavBtn { background: transparent; color: #a5a5b0; border: none; border-radius: 8px;
+    padding: 9px 14px; text-align: left; font-family: "Microsoft YaHei UI"; font-size: 13px; }
+QPushButton#NavBtn:hover { background: #1f1f26; color: #dcdce4; }
+QPushButton#NavBtn:checked { background: #24242d; color: #6f9cff; }
+QPushButton#Card { background: #1b1b21; border: 1px solid #26262e; border-radius: 10px;
+    text-align: left; padding: 0; }
+QPushButton#Card:hover { background: #22222b; border-color: #35353f; }
+QPushButton#Card:pressed { background: #1a1a20; }
+QPushButton#Win { background: transparent; border: none; border-radius: 0; padding: 0; }
+QPushButton#Win:hover { background: #26262e; }
+QPushButton#Win:pressed { background: #33333c; }
+QPushButton#WinClose { background: transparent; border: none; border-radius: 0; padding: 0; }
+QPushButton#WinClose:hover { background: #cf3a2c; }
+QPushButton#WinClose:pressed { background: #b32f24; }
+QPushButton { background: #2b2b33; color: #e6e6ec; border: 1px solid #3a3a44;
+    border-radius: 6px; padding: 5px 14px; font-family: "Microsoft YaHei UI"; font-size: 13px; }
+QPushButton:hover { background: #35353f; }
+QPushButton#Primary { background: #2d6cff; border-color: #2d6cff; color: #ffffff; }
+QPushButton#Primary:hover { background: #3f7bff; }
+QPushButton#Ghost { background: transparent; border: 1px solid #33333c; color: #8f8f9a;
+    padding: 3px 10px; font-size: 12px; }
+QPushButton#Ghost:hover { background: #26262d; color: #dcdce4; border-color: #45454f; }
+QListWidget { background: #1a1a20; border: 1px solid #26262e; border-radius: 8px;
+    color: #dcdce4; font-family: "Microsoft YaHei UI"; font-size: 12px; padding: 4px; }
+QListWidget::item { padding: 6px 6px; border-radius: 6px; }
+QListWidget::item:hover { background: #24242d; }
+QListWidget::item:selected { background: #2d6cff; color: #ffffff; }
+QScrollBar:vertical { background: transparent; width: 12px; margin: 0; border: none; }
+QScrollBar::handle:vertical { background: rgba(255,255,255,32); border-radius: 3px;
+    min-height: 36px; margin: 3px; }
+QScrollBar::handle:vertical:hover { background: rgba(255,255,255,70); }
+QScrollBar::handle:vertical:pressed { background: rgba(255,255,255,96); }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; background: none; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
+QScrollBar:horizontal { background: transparent; height: 12px; margin: 0; border: none; }
+QScrollBar::handle:horizontal { background: rgba(255,255,255,32); border-radius: 3px;
+    min-width: 36px; margin: 3px; }
+QScrollBar::handle:horizontal:hover { background: rgba(255,255,255,70); }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: none; background: none; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: none; }
+QFrame#Card { background: #1b1b21; border: 1px solid #26262e; border-radius: 10px; }
+"""
+
+ACTIONS = [
+    ("shot", "截图", "框选、窗口识别、标注", "rect"),
+    ("longshot", "长截图", "滚轮滚动，自动拼接", "longshot"),
+    ("ocr", "屏幕识图", "框选后本地识别文字", "ocr"),
+    ("translate", "屏幕翻译", "识别并翻译选区文字", "trans"),
+    ("record_full", "录屏 · 全屏", "原画质录制整个屏幕", "record"),
+    ("record_region", "录屏 · 框选", "只录选中区域", "record"),
+    ("stop", "停止录制", "结束并保存视频", "stop"),
+    ("pin", "贴图", "把剪贴板图片贴到屏幕", "pin"),
+    ("collage", "拼图", "多图自由移动旋转缩放", "collage"),
+]
+
+MANUAL_HTML = """
+<html><head><style>
+body { color:#cfcfd8; font-family:'Microsoft YaHei UI'; font-size:13px; }
+h2 { color:#f0f0f4; font-size:15px; font-weight:600; margin:0 0 8px 0; }
+h3 { color:#9ec1ff; font-size:13px; font-weight:600; margin:16px 0 5px 0; }
+p { color:#c4c4cf; font-size:13px; line-height:150%; margin:4px 0; }
+li { color:#c4c4cf; font-size:13px; line-height:145%; margin:2px 0; }
+b { color:#eaeaef; }
+.tip { color:#82828e; font-size:12px; }
+</style></head><body>
+<h2>功能与使用方法</h2>
+<p class="tip">这里只讲每个功能能做什么、怎么操作。所有可以自己调整的项目都集中在「设置」页。</p>
+
+<h3>一、截图</h3>
+<p>从主界面的「截图」卡片或托盘菜单进入后，整个屏幕会变暗，鼠标按下并拖动即可框选要截的范围，松开后选区固定下来，同时出现一条工具条。</p>
+<ul>
+<li><b>自动贴合</b>：拖动时如果鼠标经过某个窗口或按钮，选框会自动吸附到它的边缘。不想要贴合效果可以在设置里关掉「自动识别窗口与控件」。</li>
+<li><b>改选区</b>：拖动选区内部的任意位置可以整体移动；拖动边缘和四角的方块可以改变大小。</li>
+<li><b>放大镜</b>：鼠标附近会跟一个小放大镜，显示局部像素和当前位置的颜色值，方便对齐和取色。</li>
+<li><b>标注工具</b>：工具条上依次是矩形、椭圆、箭头、直线、画笔、荧光笔、文字、编号、马赛克、自动马赛克、高亮、填充、取色器。先点一个工具，再在选区里拖动或点击即可绘制；文字工具点一下就能输入。</li>
+<li><b>自动马赛克</b>：涂过的地方会按识别到的文字与人脸区域自动打码，比手动涂省事。</li>
+<li><b>撤销与重做</b>：画错了点撤销回退一步，重做可以再拿回来。</li>
+<li><b>收尾</b>：工具条右侧可以保存到设置里的保存目录、复制到剪贴板、把选区贴成屏幕上的小窗、或者把选区送去拼图。点取消则什么文件都不产生。</li>
+</ul>
+
+<h3>二、长截图</h3>
+<p>进入后先框选出要滚动的区域，然后让内容滚动起来：可以推动鼠标滚轮，也可以直接用鼠标拖动画面。程序一边滚一边把画面拼成一张完整的长图，滚到想要的位置停下，点工具条上的保存或复制即可。拼接时会自动跳过重复的区域，接缝处不会重影。</p>
+
+<h3>三、屏幕识图</h3>
+<p>框选一块区域后，点工具条上的文字识别按钮，选区里的文字会被识别成可编辑的文本，识别在本机完成，不联网也不上传。结果面板里可以按住拖动选中一部分文字，也可以整段复制。</p>
+
+<h3>四、屏幕翻译</h3>
+<p>框选后点翻译按钮，选区里的文字会按段落切成一块一块列在左边。点选想翻译的那一块（可以多选），在右边选好目标语言，点翻译就会即时出结果。翻译走本机离线模型，第一次使用需要把模型文件夹放到软件同目录的 models 里。结果可以整段复制。</p>
+
+<h3>五、录屏</h3>
+<ul>
+<li><b>全屏录制</b>：直接录整个屏幕，保持原画质。</li>
+<li><b>框选录制</b>：先框出一块区域，之后只录这块区域。</li>
+<li><b>录制中</b>：屏幕上会出现一个小控制条，可以暂停、继续、停止，也可以把控制条隐藏起来只留录制状态。</li>
+<li><b>结果</b>：停止后视频自动保存到设置里的录屏目录，文件名带时间。画质档和帧率都在设置里调。</li>
+<li><b>依赖</b>：录屏需要 ffmpeg，默认会找软件同目录下的 ffmpeg.exe，找不到可以在设置里手动指定路径。</li>
+</ul>
+
+<h3>六、贴图</h3>
+<p>把剪贴板里的图片贴成屏幕上的一个小窗口，方便一边看一边操作。拖动可以移动，滚轮可以缩放，右键菜单里可以复制、另存为、左右旋转、水平垂直翻转、恢复原始大小、调整透明度、开启鼠标穿透和关闭。</p>
+
+<h3>七、拼图</h3>
+<p>从主界面「拼图」卡片进入，也可以把截图选区直接送进来。窗口上方是工具条，中间是画布。</p>
+<ul>
+<li><b>加图</b>：点工具条上的加号选本地图片；也可以用右键菜单里的粘贴把剪贴板里的图片放进来。</li>
+<li><b>移动与选中</b>：点一下图片即选中，按住拖动可以移动。</li>
+<li><b>改大小</b>：选中后四周出现八个方块。拖左右两边的方块只改宽度，另一边不动；拖上下两边的方块只改高度，对边不动；拖四个角是等比缩放，对角固定。</li>
+<li><b>旋转</b>：选中后图片上沿外侧有一个圆形箭头，拖动它就能任意角度旋转。</li>
+<li><b>裁剪</b>：点工具条上的裁剪按钮进入裁剪状态，在图片上按住左键拉出要保留的范围，点确定生效，点取消放弃。裁剪状态下拖动边缘是画裁剪框，不会改图片大小。</li>
+<li><b>层次</b>：置顶、置底调整图片的叠放顺序。</li>
+<li><b>重置与撤销</b>：重置把选中的图片恢复到刚加进来时的位置与大小；撤销、重做在操作之间前后走。</li>
+<li><b>画布</b>：上方的宽高输入框可以改画布尺寸，图片始终被限制在画布范围内，不会跑到画布外面去。背景色可以换成纯色。</li>
+<li><b>缩放</b>：滚轮缩放选中的图片，图片跟着鼠标位置放大缩小。</li>
+<li><b>导出</b>：点导出，按画布尺寸输出一张图片到保存目录。</li>
+</ul>
+
+<h3>八、托盘与关闭</h3>
+<ul>
+<li>关掉主窗口后默认只是隐藏到托盘，程序还在后台运行，功能随时可用。</li>
+<li>单击托盘图标可以重新打开主界面，右键是完整的功能菜单。</li>
+<li>要彻底退出，用托盘右键菜单里的「退出」。</li>
+<li>如果更习惯关掉就退出，在设置里把「点击关闭按钮时」改成「关闭并退出软件」。</li>
+<li>程序同一时间只跑一个，重复打开会把已经在跑的窗口叫出来。</li>
+</ul>
+
+<h3>九、设置</h3>
+<ul>
+<li><b>开机自启</b>：设置页最上面单独一条。打开开关后点右侧的「应用」立即写进系统，开机时只在托盘里运行，不弹主界面，功能照常可用；关掉同理。</li>
+<li><b>截图</b>：保存目录、图片格式、是否自动识别窗口、放大镜开关与倍数、自动清理保留数量、水印文字、保存后是否同时复制。</li>
+<li><b>录屏</b>：保存目录、ffmpeg 路径、画质档、帧率。</li>
+<li><b>窗口</b>：关闭按钮的行为。</li>
+<li>每个分区右下角有「恢复默认」，底部的「全部恢复默认」一次性把整页恢复，改完点「保存设置」生效。</li>
+</ul>
+
+<h3>十、文件都在哪</h3>
+<ul>
+<li>截图默认保存在 图片/Pd²Q摄 文件夹，录屏默认保存在 视频/Pd²Q摄 文件夹，都可以在设置里改。</li>
+<li>配置文件在 %APPDATA%/Pd2QShot/config.json。</li>
+<li>离线翻译模型放在软件同目录的 models/nllb 文件夹。</li>
+</ul>
+</body></html>
+"""
+
+
+BLUE_BTN = (
+    "QPushButton { background:#2d6cff; color:#ffffff; border:1px solid #2d6cff;"
+    " border-radius:6px; padding:4px 14px; font-family:'Microsoft YaHei UI';"
+    " font-size:12px; font-weight:700; }"
+    "QPushButton:hover { background:#3f7bff; }"
+)
+GREEN_BTN = (
+    "QPushButton { background:#1f9d55; color:#ffffff; border:1px solid #1f9d55;"
+    " border-radius:6px; padding:4px 14px; font-family:'Microsoft YaHei UI';"
+    " font-size:12px; font-weight:700; }"
+)
+
+
+class CopyButton(QPushButton):
+    def __init__(self, payload, text="复制", parent=None):
+        super().__init__(text, parent)
+        self.payload = payload
+        self.base_text = text
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self.setStyleSheet(BLUE_BTN)
+        self.clicked.connect(self._do_copy)
+
+    def _do_copy(self):
+        QApplication.clipboard().setText(str(self.payload))
+        self.setText("已复制")
+        self.setStyleSheet(GREEN_BTN)
+        self.setEnabled(False)
+        QTimer.singleShot(1600, self._restore)
+
+    def _restore(self):
+        self.setText(self.base_text)
+        self.setStyleSheet(BLUE_BTN)
+        self.setEnabled(True)
+        self.setCursor(Qt.PointingHandCursor)
+
+
+class Card(QPushButton):
+    def __init__(self, key, title, desc, icon_name, parent=None):
+        super().__init__(parent)
+        self.key = key
+        self.setObjectName("Card")
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFixedHeight(94)
+        self.setMinimumWidth(196)
+        self.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 12, 12, 12)
+        lay.setSpacing(12)
+
+        ic = QLabel(self)
+        ic.setFixedSize(QSize(34, 34))
+        pm = make_icon(icon_name, "#6f9cff").pixmap(QSize(30, 30))
+        ic.setPixmap(pm)
+        ic.setAlignment(Qt.AlignCenter)
+        ic.setStyleSheet("background:#22304d;border-radius:8px;padding:2px;")
+        lay.addWidget(ic, 0, Qt.AlignTop)
+
+        col = QVBoxLayout()
+        col.setSpacing(3)
+        t = QLabel(title, self)
+        t.setObjectName("CardTitle")
+        d = QLabel(desc, self)
+        d.setObjectName("CardDesc")
+        d.setWordWrap(True)
+        col.addWidget(t)
+        col.addWidget(d)
+        col.addStretch(1)
+        lay.addLayout(col, 1)
+
+
+class MainWindow(QMainWindow):
+    actionRequested = Signal(str)
+    settingsSaved = Signal()
+    quitRequested = Signal()
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window)
+        self.setStyleSheet(STYLE)
+        self.setWindowTitle(APP_TITLE)
+        self.setWindowIcon(make_app_icon())
+        self.resize(1010, 700)
+        self.setMinimumSize(QSize(880, 600))
+        self._drag = None
+        self._status_timer = QTimer(self)
+        self._status_timer.setSingleShot(True)
+        self._status_timer.timeout.connect(lambda: self.status.setText(""))
+
+        root = QWidget()
+        root.setObjectName("Root")
+        self.setCentralWidget(root)
+        outer = QVBoxLayout(root)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        outer.addWidget(self._build_title())
+
+        body = QHBoxLayout()
+        body.setContentsMargins(0, 0, 0, 0)
+        body.setSpacing(0)
+        body.addWidget(self._build_nav())
+
+        self.stack = QStackedWidget()
+        self.stack.addWidget(self._build_home())
+        self.settings_panel = SettingsPanel()
+        self.settings_panel.saved.connect(self._on_saved)
+        self.settings_panel.closeModeChanged.connect(self._sync_close_tip)
+        wrap = QWidget()
+        wl = QVBoxLayout(wrap)
+        wl.setContentsMargins(18, 10, 18, 10)
+        wl.addWidget(self.settings_panel)
+        self.stack.addWidget(wrap)
+        self.stack.addWidget(self._build_manual())
+        body.addWidget(self.stack, 1)
+        outer.addLayout(body, 1)
+
+        self.status = QLabel("")
+        self.status.setObjectName("Status")
+        self.status.setFixedHeight(28)
+        outer.addWidget(self.status)
+
+        self._center()
+        self._sync_close_tip()
+        self.goto(0)
+
+    def _build_title(self):
+        bar = QFrame()
+        bar.setObjectName("TitleBar")
+        bar.setFixedHeight(46)
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(12, 0, 0, 0)
+        lay.setSpacing(8)
+        ic = QLabel()
+        ic.setPixmap(make_app_icon().pixmap(QSize(20, 20)))
+        lay.addWidget(ic)
+        t = QLabel(APP_TITLE)
+        t.setObjectName("Title")
+        lay.addWidget(t)
+        lay.addStretch(1)
+
+        mn = QPushButton()
+        mn.setObjectName("Win")
+        mn.setIcon(make_icon("minimize", "#c8c8d2", 18))
+        mn.setIconSize(QSize(18, 18))
+        mn.setFixedSize(QSize(46, 32))
+        mn.setCursor(Qt.ArrowCursor)
+        mn.setFocusPolicy(Qt.NoFocus)
+        mn.setAttribute(Qt.WA_Hover, True)
+        mn.setToolTip("最小化")
+        mn.clicked.connect(self.showMinimized)
+        lay.addWidget(mn)
+
+        self.max_btn = QPushButton()
+        self.max_btn.setObjectName("Win")
+        self.max_btn.setIcon(make_icon("maximize", "#c8c8d2", 18))
+        self.max_btn.setIconSize(QSize(18, 18))
+        self.max_btn.setFixedSize(QSize(46, 32))
+        self.max_btn.setCursor(Qt.ArrowCursor)
+        self.max_btn.setFocusPolicy(Qt.NoFocus)
+        self.max_btn.setAttribute(Qt.WA_Hover, True)
+        self.max_btn.setToolTip("最大化")
+        self.max_btn.clicked.connect(self.toggle_max)
+        lay.addWidget(self.max_btn)
+
+        cl = QPushButton()
+        cl.setObjectName("WinClose")
+        cl.setIcon(make_icon("close", "#d8d8e0", 18))
+        cl.setIconSize(QSize(18, 18))
+        cl.setFixedSize(QSize(46, 32))
+        cl.setCursor(Qt.ArrowCursor)
+        cl.setFocusPolicy(Qt.NoFocus)
+        cl.setAttribute(Qt.WA_Hover, True)
+        cl.setToolTip("关闭到托盘")
+        cl.clicked.connect(self.close)
+        lay.addWidget(cl)
+        self._title_bar = bar
+        self.close_btn = cl
+        return bar
+
+    def _sync_close_tip(self):
+        tray = CFG.get("close_to_tray", True)
+        self.close_btn.setToolTip("关闭到托盘" if tray else "关闭并退出软件")
+        self.nav_tip.setText(
+            "关闭窗口只是隐藏\n功能与托盘继续可用"
+            if tray
+            else "关闭窗口即退出\n可在设置里改回托盘"
+        )
+    def toggle_max(self):
+        if self.isMaximized():
+            self.showNormal()
+        else:
+            self.showMaximized()
+
+    def _sync_max_icon(self):
+        if self.isMaximized():
+            self.max_btn.setIcon(make_icon("restore", "#c8c8d2", 18))
+            self.max_btn.setToolTip("还原")
+        else:
+            self.max_btn.setIcon(make_icon("maximize", "#c8c8d2", 18))
+            self.max_btn.setToolTip("最大化")
+
+    def _build_nav(self):
+        nav = QWidget()
+        nav.setObjectName("Nav")
+        nav.setFixedWidth(150)
+        lay = QVBoxLayout(nav)
+        lay.setContentsMargins(10, 12, 10, 12)
+        lay.setSpacing(4)
+        self.nav_btns = []
+        for i, (text, icon) in enumerate((("功能", "shot"), ("设置", "settings"), ("说明书", "book"))):
+            b = QPushButton(text)
+            b.setObjectName("NavBtn")
+            b.setCheckable(True)
+            b.setIcon(make_icon(icon, "#a5a5b0"))
+            b.setIconSize(QSize(16, 16))
+            b.clicked.connect(lambda _=False, x=i: self.goto(x))
+            lay.addWidget(b)
+            self.nav_btns.append(b)
+        lay.addStretch(1)
+        self.nav_tip = QLabel("")
+        self.nav_tip.setObjectName("Sub")
+        self.nav_tip.setWordWrap(True)
+        lay.addWidget(self.nav_tip)
+        return nav
+
+    def _build_home(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 16, 20, 16)
+        lay.setSpacing(12)
+
+        head = QHBoxLayout()
+        t = QLabel("功能")
+        t.setObjectName("PageTitle")
+        head.addWidget(t)
+        head.addStretch(1)
+        lay.addLayout(head)
+
+        grid = QGridLayout()
+        grid.setSpacing(10)
+        for i, (key, title, desc, icon) in enumerate(ACTIONS):
+            c = Card(key, title, desc, icon)
+            c.clicked.connect(lambda _=False, k=key: self._on_card(k))
+            grid.addWidget(c, i // 3, i % 3)
+        lay.addLayout(grid)
+
+        row = QHBoxLayout()
+        row.setSpacing(12)
+        recent_box = QFrame()
+        recent_box.setObjectName("Card")
+        rl = QVBoxLayout(recent_box)
+        rl.setContentsMargins(12, 10, 12, 10)
+        rl.setSpacing(8)
+        rh = QHBoxLayout()
+        rt = QLabel("最近文件")
+        rt.setObjectName("CardTitle")
+        rh.addWidget(rt)
+        rh.addStretch(1)
+        rb = QPushButton("刷新")
+        rb.setObjectName("Ghost")
+        rb.clicked.connect(self.refresh_recent)
+        rh.addWidget(rb)
+        cb = QPushButton("清空")
+        cb.setObjectName("Ghost")
+        cb.clicked.connect(self.clear_recent)
+        rh.addWidget(cb)
+        od = QPushButton("打开目录")
+        od.setObjectName("Ghost")
+        od.clicked.connect(self.open_dirs)
+        rh.addWidget(od)
+        rl.addLayout(rh)
+        self.recent = QListWidget()
+        self.recent.itemDoubleClicked.connect(self._open_item)
+        self.recent.setContextMenuPolicy(Qt.CustomContextMenu)
+        self.recent.customContextMenuRequested.connect(self._recent_menu)
+        rl.addWidget(self.recent, 1)
+        row.addWidget(recent_box, 1)
+        lay.addLayout(row, 1)
+
+        contact = QFrame()
+        contact.setObjectName("Card")
+        contact.setFixedHeight(54)
+        cl = QHBoxLayout(contact)
+        cl.setContentsMargins(14, 8, 12, 8)
+        cl.setSpacing(10)
+        ct = QLabel("联系作者")
+        ct.setObjectName("CardTitle")
+        cl.addWidget(ct)
+        cv = QLabel("抖音号  da_wu_lu_dan")
+        cv.setStyleSheet(
+            "color:#b9b9c4;font-family:'Microsoft YaHei UI';font-size:12px;background:transparent;"
+        )
+        cv.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        cl.addWidget(cv)
+        cl.addStretch(1)
+        self.douyin_copy = CopyButton("da_wu_lu_dan")
+        cl.addWidget(self.douyin_copy)
+        lay.addWidget(contact)
+
+        self.refresh_recent()
+        return page
+
+    def _build_manual(self):
+        page = QWidget()
+        lay = QVBoxLayout(page)
+        lay.setContentsMargins(20, 14, 20, 14)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        t = QLabel("说明书")
+        t.setObjectName("PageTitle")
+        head.addWidget(t)
+        head.addStretch(1)
+        lay.addLayout(head)
+
+        tb = QTextBrowser()
+        tb.setFrameShape(QFrame.NoFrame)
+        tb.setOpenExternalLinks(False)
+        tb.setHtml(MANUAL_HTML)
+        tb.setStyleSheet(
+            "QTextBrowser { background:#1a1a20; border:1px solid #26262e; border-radius:8px;"
+            " color:#cfcfd8; }"
+        )
+        lay.addWidget(tb, 1)
+        return page
+
+    def goto(self, index):
+        self.stack.setCurrentIndex(index)
+        for i, b in enumerate(self.nav_btns):
+            b.setChecked(i == index)
+        if index == 1 and getattr(self, "settings_panel", None) is not None:
+            self.settings_panel.refresh_autostart()
+
+    def _on_card(self, key):
+        if key == "settings":
+            self.goto(1)
+            return
+        self.actionRequested.emit(key)
+
+    def _on_saved(self):
+        self.set_status("设置已保存")
+        self._sync_close_tip()
+        self.settingsSaved.emit()
+
+    def set_status(self, text, ms=4000):
+        self.status.setText(text)
+        if ms:
+            self._status_timer.start(ms)
+
+    def _shot_dir(self):
+        d = Path(CFG.get("save_dir") or (Path.home() / "Pictures" / APP_TITLE))
+        return d
+
+    def _rec_dir(self):
+        d = Path(CFG.get("record_dir") or (Path.home() / "Videos" / APP_TITLE))
+        return d
+
+    def _collect_recent(self, limit=40):
+        items = []
+        floor = float(CFG.get("recent_cleared") or 0)
+        for d in (self._shot_dir(), self._rec_dir()):
+            try:
+                if not d.exists():
+                    continue
+                for p in d.iterdir():
+                    if p.is_file() and p.suffix.lower() in (".png", ".jpg", ".jpeg", ".bmp", ".mp4", ".gif"):
+                        if p.stat().st_mtime <= floor:
+                            continue
+                        items.append(p)
+            except Exception:
+                continue
+        items.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        return items[:limit]
+
+    def clear_recent(self):
+        CFG["recent_cleared"] = time.time()
+        self.refresh_recent()
+        self.set_status("最近文件列表已清空，原文件仍保留在磁盘")
+
+    def refresh_recent(self):
+        self.recent.clear()
+        for p in self._collect_recent():
+            kind = "视频" if p.suffix.lower() in (".mp4", ".gif") else "图片"
+            try:
+                t = datetime.fromtimestamp(p.stat().st_mtime).strftime("%m-%d %H:%M")
+            except Exception:
+                t = ""
+            it = QListWidgetItem("%s   %s   %s" % (kind, p.name, t))
+            it.setData(Qt.UserRole, str(p))
+            self.recent.addItem(it)
+        if self.recent.count() == 0:
+            it = QListWidgetItem("最近没有新文件，截一张图就会出现在这里")
+            it.setFlags(Qt.NoItemFlags)
+            self.recent.addItem(it)
+
+    def _open_item(self, item):
+        p = item.data(Qt.UserRole)
+        if p:
+            try:
+                os.startfile(p)
+            except Exception:
+                pass
+
+    def _recent_menu(self, pos):
+        item = self.recent.itemAt(pos)
+        if item is None:
+            return
+        p = item.data(Qt.UserRole)
+        if not p:
+            return
+        m = QMenu(self)
+        m.setStyleSheet(
+            "QMenu{background:#232328;color:#e8e8ee;border:1px solid rgba(255,255,255,30);"
+            "padding:4px;}QMenu::item{padding:5px 22px;}QMenu::item:selected{background:#2d6cff;}"
+        )
+        a1 = QAction("打开", m)
+        a1.triggered.connect(lambda: os.startfile(p))
+        a2 = QAction("打开所在文件夹", m)
+        a2.triggered.connect(lambda: os.startfile(str(Path(p).parent)))
+        m.addAction(a1)
+        m.addAction(a2)
+        m.exec(self.recent.mapToGlobal(pos))
+
+    def open_dirs(self):
+        try:
+            d = self._shot_dir()
+            d.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(d))
+        except Exception:
+            pass
+
+    def _center(self):
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        self.move(
+            scr.center().x() - self.width() // 2,
+            scr.center().y() - self.height() // 2,
+        )
+
+    def show_and_raise(self):
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self.refresh_recent()
+
+    def mousePressEvent(self, e):
+        if e.button() == Qt.LeftButton and e.position().y() < 46:
+            if self.isMaximized():
+                super().mousePressEvent(e)
+                return
+            self._drag = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
+            e.accept()
+            return
+        super().mousePressEvent(e)
+
+    def mouseMoveEvent(self, e):
+        if self._drag is not None:
+            self.move(e.globalPosition().toPoint() - self._drag)
+            e.accept()
+            return
+        super().mouseMoveEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if e.button() == Qt.LeftButton and e.position().y() < 46:
+            self.toggle_max()
+            e.accept()
+            return
+        super().mouseDoubleClickEvent(e)
+
+    def mouseReleaseEvent(self, e):
+        self._drag = None
+        super().mouseReleaseEvent(e)
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if getattr(self, "max_btn", None) is not None:
+            self._sync_max_icon()
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == QEvent.Type.WindowStateChange and getattr(self, "max_btn", None) is not None:
+            self._sync_max_icon()
+
+    def closeEvent(self, e):
+        if getattr(self, "_force_quit", False):
+            e.accept()
+            return
+        if CFG.get("close_to_tray", True):
+            e.ignore()
+            self.hide()
+        else:
+            e.ignore()
+            self.quitRequested.emit()
