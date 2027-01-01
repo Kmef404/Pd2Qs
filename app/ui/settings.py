@@ -220,6 +220,36 @@ class SettingsPanel(QWidget):
         self.ball.toggled.connect(self._sync_ball_ui)
         self.ball.toggled.connect(self._on_ball_toggled)
 
+        g_top = QGroupBox("贴上边时显示")
+        gv = QVBoxLayout(g_top)
+        gv.setContentsMargins(14, 12, 14, 10)
+        gv.setSpacing(7)
+        rowt = QHBoxLayout()
+        rowt.setSpacing(14)
+        lt = QLabel("球吸附到屏幕上边时")
+        lt.setFixedWidth(210)
+        self.top_style = NoWheelComboBox()
+        self.top_style.setFixedWidth(260)
+        self.top_style.addItem("只有荧光线", "strip")
+        self.top_style.addItem("只有悬挂线", "hang")
+        self.top_style.addItem("荧光线加悬挂线", "both")
+        self._set_combo_data(self.top_style, CFG.get("ball_top_style", "both"))
+        self.top_style.setToolTip("球吸附到屏幕上边时用哪种样子，改完立即生效")
+        rowt.addWidget(lt, 0, Qt.AlignVCenter)
+        rowt.addWidget(self.top_style, 0, Qt.AlignVCenter)
+        rowt.addStretch(1)
+        gv.addLayout(rowt)
+        top_hint = QLabel(
+            "只有荧光线：和左右两边一样，鼠标靠过去球从线里滑下来；"
+            "只有悬挂线：球一直挂在屏幕上方的一根彩线上，不自动收起；"
+            "荧光线加悬挂线：线缩在边上，靠过去球被彩线吊着滑下来"
+        )
+        top_hint.setWordWrap(True)
+        top_hint.setStyleSheet("color:#6f6f7a;font-size:11px;")
+        gv.addWidget(top_hint)
+        root.addWidget(g_top)
+        self.top_style.currentIndexChanged.connect(self._on_top_style)
+
         g_hot = QGroupBox("快捷键")
         hv = QVBoxLayout(g_hot)
         hv.setContentsMargins(14, 12, 14, 10)
@@ -443,10 +473,17 @@ class SettingsPanel(QWidget):
         self.ball_desc.setText(
             "屏幕上会显示悬浮球，按住可拖动，靠近边缘自动吸附" if on else "悬浮球已收起"
         )
+        if hasattr(self, "top_style"):
+            self.top_style.setEnabled(on)
 
     def _on_ball_toggled(self, on):
         CFG["ball_enabled"] = bool(on)
         self.ballToggled.emit(bool(on))
+
+    def _on_top_style(self, *_):
+        CFG["ball_top_style"] = self.top_style.currentData() or "both"
+        self.top_style.setEnabled(self.ball.isChecked())
+        self.ballToggled.emit(bool(self.ball.isChecked()))
 
     def _apply_autostart(self):
         want = self.autostart.isChecked()
@@ -565,6 +602,7 @@ class SettingsPanel(QWidget):
             "gif_fps": self.gif_fps.value(),
             "gif_width": self.gif_width.value(),
             "ball_enabled": self.ball.isChecked(),
+            "ball_top_style": self.top_style.currentData() or "both",
             "close_to_tray": bool(self.close_mode.currentData()),
             "auto_update": self.auto_update.isChecked(),
         }

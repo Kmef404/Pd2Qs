@@ -550,6 +550,7 @@ class MainApp(QObject):
                 try:
                     self.ball.show()
                     self.ball.raise_()
+                    self.ball.refresh_top()
                     return
                 except RuntimeError:
                     self.ball = None
