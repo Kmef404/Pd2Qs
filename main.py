@@ -147,7 +147,7 @@ class MainApp(QObject):
         if text.startswith("FAIL"):
             self.status("上次自动更新没有成功替换，请重新点一次更新", 8000)
         else:
-            self.status("已更新到 v%s" % APP_VERSION, 5000)
+            self.status("已更新到 v%s" % upd.APP_VERSION, 5000)
 
     def _busy(self, t):
         if t is None:
