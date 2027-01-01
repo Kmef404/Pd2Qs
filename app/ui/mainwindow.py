@@ -68,16 +68,16 @@ QListWidget::item { padding: 6px 6px; border-radius: 6px; }
 QListWidget::item:hover { background: #24242d; }
 QListWidget::item:selected { background: #2d6cff; color: #ffffff; }
 QScrollBar:vertical { background: transparent; width: 12px; margin: 0; border: none; }
-QScrollBar::handle:vertical { background: rgba(255,255,255,32); border-radius: 3px;
+QScrollBar::handle:vertical { background: rgba(226,226,236,140); border-radius: 4px;
     min-height: 36px; margin: 3px; }
-QScrollBar::handle:vertical:hover { background: rgba(255,255,255,70); }
-QScrollBar::handle:vertical:pressed { background: rgba(255,255,255,96); }
+QScrollBar::handle:vertical:hover { background: rgba(240,240,248,200); }
+QScrollBar::handle:vertical:pressed { background: rgba(255,255,255,240); }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; background: none; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
 QScrollBar:horizontal { background: transparent; height: 12px; margin: 0; border: none; }
-QScrollBar::handle:horizontal { background: rgba(255,255,255,32); border-radius: 3px;
+QScrollBar::handle:horizontal { background: rgba(226,226,236,140); border-radius: 4px;
     min-width: 36px; margin: 3px; }
-QScrollBar::handle:horizontal:hover { background: rgba(255,255,255,70); }
+QScrollBar::handle:horizontal:hover { background: rgba(240,240,248,200); }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: none; background: none; }
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: none; }
 QFrame#Card { background: #1b1b21; border: 1px solid #26262e; border-radius: 10px; }

@@ -55,16 +55,16 @@ QPushButton#Ghost { background: transparent; border: 1px solid #33333c; color: #
 QPushButton#Ghost:hover { background: #26262d; color: #dcdce4; border-color: #45454f; }
 QScrollArea { background: transparent; border: none; }
 QScrollBar:vertical { background: transparent; width: 12px; margin: 0; border: none; }
-QScrollBar::handle:vertical { background: rgba(255,255,255,32); border-radius: 3px;
+QScrollBar::handle:vertical { background: rgba(226,226,236,140); border-radius: 4px;
     min-height: 36px; margin: 3px; }
-QScrollBar::handle:vertical:hover { background: rgba(255,255,255,70); }
-QScrollBar::handle:vertical:pressed { background: rgba(255,255,255,96); }
+QScrollBar::handle:vertical:hover { background: rgba(240,240,248,200); }
+QScrollBar::handle:vertical:pressed { background: rgba(255,255,255,240); }
 QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; background: none; }
 QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
 QScrollBar:horizontal { background: transparent; height: 12px; margin: 0; border: none; }
-QScrollBar::handle:horizontal { background: rgba(255,255,255,32); border-radius: 3px;
+QScrollBar::handle:horizontal { background: rgba(226,226,236,140); border-radius: 4px;
     min-width: 36px; margin: 3px; }
-QScrollBar::handle:horizontal:hover { background: rgba(255,255,255,70); }
+QScrollBar::handle:horizontal:hover { background: rgba(240,240,248,200); }
 QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: none; background: none; }
 QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: none; }
 QFrame#AutoBar { background: #1b1b21; border: 1px solid #2a2a33; border-radius: 8px; }
@@ -76,10 +76,10 @@ QLabel#AutoState { color: #8f8f9a; font-size: 11px; }
 KEY_ACTIONS = [
     ("hotkey_shot", "截图（框选截取屏幕）"),
     ("hotkey_longshot", "长截图（滚动拼接成长图）"),
-    ("hotkey_ocr", "屏幕识图（框选后识别文字）"),
-    ("hotkey_trans", "屏幕翻译（识别并翻译选区）"),
+    ("hotkey_ocr", "识别文字（框选后像网页那样选字复制）"),
+    ("hotkey_trans", "屏幕翻译（框选后识别并原位替换译文）"),
     ("hotkey_record", "录屏（开始或停止全屏录制）"),
-    ("hotkey_pin", "贴图（剪贴板图片贴到屏幕）"),
+    ("hotkey_pin", "贴图（从图片库挑一张贴到屏幕）"),
 ]
 
 
