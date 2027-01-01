@@ -67,7 +67,7 @@ class DownloadThread(QThread):
 
     def run(self):
         try:
-            tmp = Path(tempfile.gettempdir()) / "Pd2QShot_update"
+            tmp = upd.update_dir()
             path = upd.download(
                 self.asset, tmp, lambda g, t: self.progress.emit(g, t), lambda: self._stop
             )
@@ -126,7 +126,24 @@ class MainApp(QObject):
 
         if not self.tray_only:
             self.window.show_and_raise()
-        QTimer.singleShot(2500 if not self.tray_only else 6000, self.auto_check_update)
+        self._check_last_update()
+        QTimer.singleShot(1200 if not self.tray_only else 4000, self.auto_check_update)
+
+    def _check_last_update(self):
+        try:
+            upd.cleanup_old()
+        except Exception:
+            pass
+        try:
+            text = upd.read_result()
+        except Exception:
+            text = ""
+        if not text:
+            return
+        if text.startswith("FAIL"):
+            self.status("上次自动更新没有成功替换，请重新点一次更新", 8000)
+        else:
+            self.status("已更新到 v%s" % APP_VERSION, 5000)
 
     def _busy(self, t):
         if t is None:
@@ -240,7 +257,7 @@ class MainApp(QObject):
             return
         toast.set_text("%s 有新版本" % APP_TITLE, "正在准备下载更新包")
         toast.pop()
-        QTimer.singleShot(500, lambda: self._begin_update(info, True))
+        QTimer.singleShot(120, lambda: self._begin_update(info, True))
 
     def _open_project(self, info):
         from PySide6.QtCore import QUrl
@@ -252,6 +269,12 @@ class MainApp(QObject):
         asset = info.get("asset")
         if not asset:
             return
+        if quiet:
+            if self.update_toast is not None:
+                self.update_toast.set_progress(0, 0)
+        else:
+            if self.update_dialog is not None:
+                self.update_dialog.begin_download()
         if not upd.can_self_update():
             text = "源码运行模式不会自动替换 exe，请重新打包后再更新"
             if quiet:
@@ -307,7 +330,12 @@ class MainApp(QObject):
         try:
             upd.launch_updater(exe, tray_restart=self.tray_only)
         except Exception as e:
-            self.status("无法启动更新程序：%s" % e, 6000)
+            text = "无法启动更新程序：%s" % e
+            if self.update_dialog is not None:
+                self.update_dialog.fail(text)
+            if self.update_toast is not None:
+                self.update_toast.set_done(text)
+            self.status(text, 6000)
             return
         QTimer.singleShot(400, self.quit)
 
