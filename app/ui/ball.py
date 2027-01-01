@@ -55,7 +55,7 @@ MENU_ITEMS = [
     ("gif", "gif", "GIF 框选", "#22c7b8", "#0a8f84"),
     ("translate", "trans", "翻译", "#3aa8ff", "#1267d8"),
     ("shot", "rect", "截图", "#4cd964", "#199a3c"),
-    ("longshot", "longshot", "截长图", "#ffd166", "#d99a00"),
+    ("longshot", "longshot", "截长图", "#d946ef", "#a21caf"),
 ]
 
 
