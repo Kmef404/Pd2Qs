@@ -48,6 +48,12 @@ IDLE = 16
 HALO = 12
 FREE = BALL + HALO * 2
 
+MENU_BTN = 62
+MENU_ICON = 38
+RING_R = 124.0
+ARC_R = 128.0
+SPIN = 210.0
+
 MENU_ITEMS = [
     ("settings", "gear", "设置", "#8b5cf6", "#5b2fd6"),
     ("record_region", "camera", "录屏框选", "#ff5f7e", "#d92752"),
@@ -63,7 +69,7 @@ class RadialMenu(QWidget):
     picked = Signal(str)
     gone = Signal()
 
-    def __init__(self, center, base_deg=0.0, parent=None):
+    def __init__(self, center, base_deg=0.0, free=False, parent=None):
         super().__init__(
             parent,
             Qt.FramelessWindowHint
@@ -78,28 +84,57 @@ class RadialMenu(QWidget):
         self.pending = None
         self.center = QPoint(center)
         self.base = float(base_deg)
-        self.btn = 56
-        self.radius = 96.0
+        self.free = bool(free)
+        self.btn = MENU_BTN
+        self.radius = RING_R if self.free else ARC_R
         n = len(MENU_ITEMS)
-        spread = 224.0
-        step = spread / max(1, n - 1)
-        self.angs = [self.base - spread / 2.0 + i * step for i in range(n)]
-        pts = []
-        for a in self.angs:
-            r = math.radians(a)
-            pts.append(
-                QPoint(
-                    int(round(self.center.x() + self.radius * math.cos(r))),
-                    int(round(self.center.y() + self.radius * math.sin(r))),
-                )
+        if self.free:
+            self.angs = [-90.0 + i * (360.0 / n) for i in range(n)]
+        else:
+            spread = 180.0
+            step = spread / max(1, n - 1)
+            self.angs = [self.base - spread / 2.0 + i * step for i in range(n)]
+        scr = QGuiApplication.screenAt(self.center) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry() if scr is not None else QRect(0, 0, 1280, 720)
+        b = self.btn / 2.0 + 8.0
+        self.cx = float(self.center.x())
+        self.cy = float(self.center.y())
+        if self.free:
+            R = RING_R
+            if 2 * (R + b) > g.width():
+                R = max(58.0, (g.width() - 2 * b) / 2.0)
+            if 2 * (R + b) > g.height():
+                R = max(58.0, min(R, (g.height() - 2 * b) / 2.0))
+            self.radius = R
+            self.cx = max(g.left() + R + b, min(g.right() - R - b, self.cx))
+            self.cy = max(g.top() + R + b, min(g.bottom() - R - b, self.cy))
+            self.start_ang = math.degrees(
+                math.atan2(g.center().y() - self.cy, g.center().x() - self.cx)
             )
+            self.delta = [(a - self.start_ang) % 360.0 for a in self.angs]
+        else:
+            R = ARC_R
+            while R > 62.0 and 2 * (R + b) > g.height():
+                R -= 4.0
+            self.radius = R
+            if abs(math.cos(math.radians(self.base))) > 0.5:
+                lo = g.top() + R + b
+                hi = g.bottom() - R - b
+                if lo <= hi:
+                    self.cy = max(lo, min(hi, self.cy))
+            else:
+                lo = g.left() + R + b
+                hi = g.right() - R - b
+                if lo <= hi:
+                    self.cx = max(lo, min(hi, self.cx))
+            self.delta = [((a - self.base + 180.0) % 360.0) - 180.0 for a in self.angs]
+            self.start_ang = self.base
+        pts = self._points(self.radius, 1.0)
         box = QRect(pts[0], pts[0])
         for q in pts[1:]:
             box = box.united(QRect(q, q))
-        half = self.btn // 2 + 16
+        half = self.btn // 2 + 14
         box = box.adjusted(-half, -half, half, half)
-        scr = QGuiApplication.screenAt(self.center) or QGuiApplication.primaryScreen()
-        g = scr.availableGeometry() if scr is not None else QRect(0, 0, 1280, 720)
         if box.width() > g.width():
             box.setWidth(g.width())
         if box.height() > g.height():
@@ -113,22 +148,24 @@ class RadialMenu(QWidget):
         if box.bottom() > g.bottom():
             box.moveBottom(g.bottom())
         self.setGeometry(box)
-        self.local = QPointF(self.center.x() - box.left(), self.center.y() - box.top())
+        self.local = QPointF(self.cx - box.left(), self.cy - box.top())
+        rad = self.btn // 2
         self.btns = []
         for key, icon, tip, c1, c2 in MENU_ITEMS:
             b = QToolButton(self)
             b.setToolTip(tip)
             b.setCursor(Qt.PointingHandCursor)
-            b.setIcon(make_icon(icon, "#ffffff", 34))
-            b.setIconSize(QSize(30, 30))
+            b.setIcon(make_icon(icon, "#ffffff", MENU_ICON + 6))
+            b.setIconSize(QSize(MENU_ICON, MENU_ICON))
             hi1 = QColor(c1).lighter(112).name()
             hi2 = QColor(c2).lighter(112).name()
             b.setStyleSheet(
                 "QToolButton{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 %s,stop:1 %s);"
-                "border:2px solid rgba(255,255,255,190);border-radius:28px;}"
+                "border:2px solid rgba(255,255,255,190);border-radius:%dpx;}"
                 "QToolButton:hover{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 %s,stop:1 %s);"
                 "border:2px solid #ffffff;}"
-                "QToolButton:pressed{border:2px solid rgba(255,255,255,120);}" % (c1, c2, hi1, hi2)
+                "QToolButton:pressed{border:2px solid rgba(255,255,255,120);}"
+                % (c1, c2, rad, hi1, hi2)
             )
             eff = QGraphicsOpacityEffect(b)
             eff.setOpacity(0.0)
@@ -141,8 +178,20 @@ class RadialMenu(QWidget):
         self.timer.timeout.connect(self._tick)
         self.started = 0.0
         self.opening = True
-        self.dur = 0.46
+        self.dur = 0.5
         self.t = 0.0
+
+    def _points(self, radius, scale):
+        pts = []
+        for a in self.angs:
+            r = math.radians(a)
+            pts.append(
+                QPoint(
+                    int(round(self.cx + radius * scale * math.cos(r))),
+                    int(round(self.cy + radius * scale * math.sin(r))),
+                )
+            )
+        return pts
 
     def popup(self):
         self.show()
@@ -160,7 +209,7 @@ class RadialMenu(QWidget):
         self.closing = True
         self.opening = False
         self.started = time.monotonic()
-        self.dur = 0.32
+        self.dur = 0.34
         self.t = 1.0
         self.timer.start()
 
@@ -175,9 +224,10 @@ class RadialMenu(QWidget):
         prog = min(1.0, el / self.dur)
         self.t = prog if self.opening else 1.0 - prog
         n = len(self.btns)
+        gap = 0.02
+        span = max(0.4, 1.0 - (n - 1) * gap)
         for i, b in enumerate(self.btns):
-            delay = (n - 1 - i) * 0.018 if not self.opening else i * 0.026
-            span = max(0.35, 1.0 - (n - 1) * 0.026)
+            delay = i * gap
             raw = (prog - delay) / span
             raw = max(0.0, min(1.0, raw))
             if not self.opening:
@@ -187,16 +237,21 @@ class RadialMenu(QWidget):
             elif raw >= 1.0:
                 p = 1.0
             else:
-                p = 1.0 - (1.0 - raw) ** 2.4
-            ang = math.radians(self.angs[i] + (1.0 - raw) * 78.0)
-            r = self.radius * p
-            x = self.local.x() + r * math.cos(ang)
-            y = self.local.y() + r * math.sin(ang)
-            size = int(self.btn * (0.45 + 0.55 * p))
-            size = max(10, size)
+                p = raw
+            out = min(1.0, p / 0.46)
+            out = 1.0 - (1.0 - out) ** 2.0
+            spin = max(0.0, min(1.0, (p - 0.34) / 0.66))
+            spin = spin * spin * (3.0 - 2.0 * spin)
+            ang = self.start_ang + self.delta[i] * spin
+            r = self.radius * out * (1.0 - 0.075 * math.sin(math.pi * spin))
+            a = math.radians(ang)
+            x = self.local.x() + r * math.cos(a)
+            y = self.local.y() + r * math.sin(a)
+            size = int(round(self.btn * (0.42 + 0.58 * min(1.0, p / 0.86))))
+            size = max(8, size)
             b.resize(size, size)
-            b.move(int(x - size / 2), int(y - size / 2))
-            b.setVisible(raw > 0.03)
+            b.move(int(round(x - size / 2.0)), int(round(y - size / 2.0)))
+            b.setVisible(raw > 0.04)
             eff = b.graphicsEffect()
             if eff is not None:
                 eff.setOpacity(min(1.0, raw * 2.2))
@@ -206,9 +261,9 @@ class RadialMenu(QWidget):
             if not self.opening:
                 key = self.pending
                 self.pending = None
-                self.close()
                 if key:
-                    QTimer.singleShot(10, lambda: self.picked.emit(key))
+                    self.picked.emit(key)
+                QTimer.singleShot(30, self.close)
 
     def mousePressEvent(self, e):
         self.retract()
@@ -540,14 +595,14 @@ class FloatingBall(QWidget):
             self.move(x, y)
         c = self._ball_screen_rect().center()
         cands = [
-            (c.x() - g.left(), "l"),
-            (g.right() + 1 - c.x(), "r"),
-            (c.y() - g.top(), "t"),
-            (g.bottom() + 1 - c.y(), "b"),
+            (self.x() - g.left(), "l"),
+            (g.right() - (self.x() + self.width()) + 1, "r"),
+            (self.y() - g.top(), "t"),
+            (g.bottom() - (self.y() + self.height()) + 1, "b"),
         ]
         cands.sort(key=lambda v: v[0])
         dist, side = cands[0]
-        if dist <= 34:
+        if dist <= 12:
             center = c.x() if side in ("t", "b") else c.y()
             self.peek = 1.0
             self.dock(side, center)
@@ -576,7 +631,7 @@ class FloatingBall(QWidget):
             self._close_menu()
             return
         rect = self._ball_screen_rect()
-        m = RadialMenu(rect.center(), self._menu_base_deg())
+        m = RadialMenu(rect.center(), self._menu_base_deg(), free=not self.side)
         m.picked.connect(self._on_pick)
         m.gone.connect(self._menu_gone)
         self.menu = m
