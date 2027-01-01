@@ -282,22 +282,26 @@ def update_dir():
     return tmp
 
 
-def cleanup_mei(max_age=60):
+def cleanup_mei(max_age=300):
     base = Path(tempfile.gettempdir())
-    cur = getattr(sys, "_MEIPASS", "")
+    cur = os.path.normcase(str(getattr(sys, "_MEIPASS", "")))
     try:
-        entries = list(base.glob("_MEI*"))
+        entries = [d for d in base.glob("_MEI*") if d.is_dir()]
     except Exception:
         return 0
     removed = 0
     now = time.time()
     for d in entries:
         try:
-            if cur and os.path.normcase(str(d)) == os.path.normcase(str(cur)):
+            if cur and os.path.normcase(str(d)) == cur:
                 continue
             if now - d.stat().st_mtime < max_age:
                 continue
-            shutil.rmtree(str(d), ignore_errors=True)
+            trash = d.with_name(d.name + ".__del")
+            if trash.exists():
+                shutil.rmtree(str(trash), ignore_errors=True)
+            d.rename(trash)
+            shutil.rmtree(str(trash), ignore_errors=True)
             removed += 1
         except Exception:
             pass
@@ -348,16 +352,24 @@ def launch_updater(new_exe, tray_restart=True):
     body = body.replace("@PID@", str(os.getpid()))
     script.write_text(body, encoding="utf-8-sig")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    env = dict(os.environ)
+    for k in list(env):
+        if k.startswith("_PYI_") or k.upper() == "_MEIPASS2":
+            env.pop(k, None)
     subprocess.Popen(
         ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass",
          "-WindowStyle", "Hidden", "-File", str(script)],
         creationflags=flags,
         close_fds=True,
+        env=env,
     )
     return True
 
 
 UPDATER_TEMPLATE = r"""$ErrorActionPreference = 'SilentlyContinue'
+foreach ($ev in @('_PYI_APPLICATION_HOME_DIR','_PYI_PARENT_PROCESS_LEVEL','_PYI_ARCHIVE_FILE','_PYI_SPLASH_IPC','_MEIPASS2')) {
+    Remove-Item -LiteralPath ('Env:' + $ev) -ErrorAction SilentlyContinue
+}
 $log = '@LOG@'
 $result = '@RESULT@'
 $target = '@TARGET@'
@@ -442,7 +454,15 @@ $sd = 0
 try {
     Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter '_MEI*' -ErrorAction SilentlyContinue | ForEach-Object {
         try {
-            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+            if (((Get-Date) - $_.LastWriteTime).TotalSeconds -lt 300) {
+                return
+            }
+            $trash = $_.FullName + '.__del'
+            if (Test-Path -LiteralPath $trash) {
+                Remove-Item -LiteralPath $trash -Recurse -Force -ErrorAction SilentlyContinue
+            }
+            Rename-Item -LiteralPath $_.FullName -NewName ($_.Name + '.__del') -ErrorAction Stop
+            Remove-Item -LiteralPath $trash -Recurse -Force -ErrorAction SilentlyContinue
             $sd = $sd + 1
         } catch {
         }
@@ -461,6 +481,7 @@ Finish 'OK' 'update applied'
 $launched = $false
 $k = 0
 $cwd = Split-Path -Path $target -Parent
+$pname = [IO.Path]::GetFileNameWithoutExtension($target)
 while ($k -lt 3) {
     $k = $k + 1
     try {
@@ -469,17 +490,20 @@ while ($k -lt 3) {
         } else {
             $np = Start-Process -FilePath $target -ArgumentList $runargs -WorkingDirectory $cwd -PassThru -ErrorAction Stop
         }
-        Start-Sleep -Seconds 8
-        $alive = $false
-        try {
-            $alive = -not (Get-Process -Id $np.Id -ErrorAction Stop).HasExited
-        } catch {
+        $waited = 0
+        while ($waited -lt 45) {
+            Start-Sleep -Seconds 3
+            $waited = $waited + 3
+            $w = @(Get-Process -Name $pname -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -ne '' })
+            if ($w.Count -gt 0) {
+                $launched = $true
+                break
+            }
         }
-        if ($alive) {
-            $launched = $true
+        if ($launched) {
             break
         }
-        Note ('relaunch try ' + $k + ' exited early')
+        Note ('relaunch try ' + $k + ' no window in ' + $waited + 's')
     } catch {
         Note ('relaunch try ' + $k + ' failed ' + $_.Exception.Message)
     }
