@@ -241,7 +241,7 @@ class SettingsPanel(QWidget):
         gv.addLayout(rowt)
         top_hint = QLabel(
             "只有荧光线：和左右两边一样，鼠标靠过去球从线里滑下来；"
-            "只有悬挂线：球一直挂在屏幕上方的一根彩线上，不自动收起；"
+            "只有悬挂线：球一直挂在屏幕上方的一根彩线上，缓慢摆来摆去，不自动收起；"
             "荧光线加悬挂线：线缩在边上，靠过去球被彩线吊着滑下来"
         )
         top_hint.setWordWrap(True)
