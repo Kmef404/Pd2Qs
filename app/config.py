@@ -106,6 +106,7 @@ DEFAULTS = {
     "gif_fps": 12,
     "gif_width": 800,
     "ball_enabled": True,
+    "ball_top_style": "both",
     "ball_side": "",
     "ball_center": 0,
     "ball_pos": None,

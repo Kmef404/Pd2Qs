@@ -26,6 +26,7 @@ from PySide6.QtCore import (
     Signal,
 )
 from PySide6.QtGui import (
+    QBrush,
     QColor,
     QCursor,
     QFont,
@@ -384,6 +385,8 @@ class FloatingBall(QWidget):
             y = max(g.top() + 6, min(g.bottom() - LONG - 6, c - LONG // 2))
             return QRect(g.right() - IDLE + 1, y - 5, IDLE, LONG + 10)
         if self.side == "t":
+            if self._top_mode() == "hang":
+                return self._win_screen_rect()
             x = max(g.left() + 6, min(g.right() - LONG - 6, c - LONG // 2))
             return QRect(x - 5, g.top(), LONG + 10, IDLE)
         if self.side == "b":
@@ -422,17 +425,30 @@ class FloatingBall(QWidget):
             return QRect(c - 28, g.bottom() - 98 + dy, BALL, BALL)
         return QRect(self.x() + HALO, self.y() + HALO, BALL, BALL)
 
+    def _top_mode(self):
+        m = CFG.get("ball_top_style", "both") or "both"
+        return m if m in ("strip", "hang", "both") else "both"
+
     def dock(self, side, center=None):
         self.side = side
         if center is not None:
             self.center_pos = int(center)
         self.sway.stop()
         self.phase = 0.0
-        self.peek = 0.0
-        self.hover = False
-        self.setGeometry(self._idle_rect())
+        if side == "t" and self._top_mode() == "hang":
+            self.peek = 1.0
+            self.hover = True
+            self.setGeometry(self._win_screen_rect())
+        else:
+            self.peek = 0.0
+            self.hover = False
+            self.setGeometry(self._idle_rect())
         CFG.update({"ball_side": side, "ball_center": self.center_pos, "ball_pos": None})
         self.update()
+
+    def refresh_top(self):
+        if self.side == "t":
+            self.dock("t", self.center_pos)
 
     def undock(self):
         r = self._ball_screen_rect()
@@ -485,6 +501,8 @@ class FloatingBall(QWidget):
     def _peek_on(self):
         if not self.side or self.dragging or self.menu is not None:
             return
+        if self.side == "t" and self._top_mode() == "hang":
+            return
         self.out_timer.stop()
         if self.hover and self._target >= 1.0:
             return
@@ -495,6 +513,8 @@ class FloatingBall(QWidget):
 
     def _peek_off(self):
         if not self.side or self.dragging or self.menu is not None:
+            return
+        if self.side == "t" and self._top_mode() == "hang":
             return
         self.out_timer.stop()
         if not self.hover:
@@ -672,15 +692,12 @@ class FloatingBall(QWidget):
             strip = self._strip_rect().translated(-pos)
             ball = self._ball_screen_rect().translated(-pos)
             alpha = max(0.0, 1.0 - self.peek * 1.55)
-            if alpha > 0.02:
+            mode = self._top_mode() if self.side == "t" else ""
+            if alpha > 0.02 and mode != "hang":
                 self._paint_strip(p, strip, alpha)
             if self.peek > 0.04:
-                if self.side == "t":
-                    p.setPen(QPen(QColor(150, 210, 255, int(215 * self.peek)), 2.4))
-                    p.drawLine(
-                        QPointF(strip.center().x(), strip.center().y()),
-                        QPointF(ball.center().x(), ball.top() + 8),
-                    )
+                if self.side == "t" and mode != "strip":
+                    self._paint_hang(p, strip, ball)
                 if self.side == "b":
                     self._paint_base(p, strip, ball)
             self._paint_ball(p, ball, min(1.0, self.peek * 1.2))
@@ -709,6 +726,34 @@ class FloatingBall(QWidget):
         p.setOpacity(alpha)
         p.setBrush(QColor(255, 255, 255, 225))
         p.drawRoundedRect(QRectF(r).adjusted(3, 3, -3, -3), 2.5, 2.5)
+        p.setOpacity(1.0)
+
+    def _paint_hang(self, p, strip, ball):
+        a = max(0.0, min(1.0, self.peek))
+        if a <= 0.03:
+            return
+        mode = self._top_mode()
+        x0 = strip.center().x()
+        y0 = float(strip.top()) + 1.0
+        x1 = ball.center().x()
+        y1 = float(ball.top() + 10)
+        if y1 <= y0 + 2:
+            return
+        grad = QLinearGradient(QPointF(x0, y0), QPointF(x1, y1))
+        grad.setColorAt(0.0, QColor(34, 211, 238))
+        grad.setColorAt(0.3, QColor(77, 124, 255))
+        grad.setColorAt(0.56, QColor(168, 85, 247))
+        grad.setColorAt(0.8, QColor(255, 77, 157))
+        grad.setColorAt(1.0, QColor(255, 209, 102))
+        p.setPen(Qt.NoPen)
+        p.setBrush(Qt.NoBrush)
+        for wd, op in ((12.0, 0.10), (8.0, 0.16), (5.0, 0.26)):
+            p.setOpacity(a * op)
+            p.setPen(QPen(QBrush(grad), wd, Qt.SolidLine, Qt.RoundCap))
+            p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
+        p.setOpacity(a * 0.82)
+        p.setPen(QPen(QBrush(grad), 2.0, Qt.SolidLine, Qt.RoundCap))
+        p.drawLine(QPointF(x0, y0), QPointF(x1, y1))
         p.setOpacity(1.0)
 
     def _paint_base(self, p, strip, ball):
