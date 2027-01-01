@@ -351,6 +351,54 @@ def _draw(p, name, color, s):
         return
 
 
+    if name == "gear":
+        cx, cy = 10.0 * f, 10.0 * f
+        p.setBrush(Qt.NoBrush)
+        for dx, dy in (
+            (0.0, -1.0),
+            (0.0, 1.0),
+            (-1.0, 0.0),
+            (1.0, 0.0),
+            (0.71, -0.71),
+            (-0.71, -0.71),
+            (0.71, 0.71),
+            (-0.71, 0.71),
+        ):
+            pen = QPen(QColor(color))
+            pen.setWidthF(2.6 * f)
+            pen.setCapStyle(Qt.RoundCap)
+            p.setPen(pen)
+            p.drawLine(
+                QPointF(cx + dx * 3.9 * f, cy + dy * 3.9 * f),
+                QPointF(cx + dx * 7.1 * f, cy + dy * 7.1 * f),
+            )
+        _pen(p, color, 1.9 * f)
+        p.drawEllipse(QPointF(cx, cy), 4.6 * f, 4.6 * f)
+        p.drawEllipse(QPointF(cx, cy), 1.7 * f, 1.7 * f)
+        return
+    if name == "camera":
+        p.setBrush(Qt.NoBrush)
+        _pen(p, color, 1.6 * f)
+        p.drawRoundedRect(QRectF(2.4 * f, 6.2 * f, 15.2 * f, 10.2 * f), 2.2 * f, 2.2 * f)
+        path = QPainterPath(QPointF(6.4 * f, 6.2 * f))
+        path.lineTo(7.6 * f, 3.8 * f)
+        path.lineTo(12.4 * f, 3.8 * f)
+        path.lineTo(13.6 * f, 6.2 * f)
+        p.drawPath(path)
+        p.drawEllipse(QPointF(10.0 * f, 11.3 * f), 3.4 * f, 3.4 * f)
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        p.drawEllipse(QPointF(14.6 * f, 8.5 * f), 0.85 * f, 0.85 * f)
+        return
+    if name == "blocks":
+        p.setBrush(Qt.NoBrush)
+        _pen(p, color, 1.6 * f)
+        p.drawRoundedRect(QRectF(2.8 * f, 3.0 * f, 8.2 * f, 14.0 * f), 1.6 * f, 1.6 * f)
+        p.drawRoundedRect(QRectF(12.4 * f, 3.0 * f, 4.8 * f, 6.2 * f), 1.4 * f, 1.4 * f)
+        p.drawRoundedRect(QRectF(12.4 * f, 10.8 * f, 4.8 * f, 6.2 * f), 1.4 * f, 1.4 * f)
+        return
+
+
 def make_icon(name, color="#e9e9ec", size=20):
     key = (name, color, size)
     if key in _CACHE:
