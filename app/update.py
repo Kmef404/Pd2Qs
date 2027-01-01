@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -266,9 +267,41 @@ def can_self_update():
 
 
 def update_dir():
+    if getattr(sys, "frozen", False):
+        cand = Path(sys.executable).parent / ".update"
+        try:
+            cand.mkdir(parents=True, exist_ok=True)
+            probe = cand / "w.tmp"
+            probe.write_bytes(b"0")
+            probe.unlink()
+            return cand
+        except Exception:
+            pass
     tmp = Path(tempfile.gettempdir()) / "Pd2QShot_update"
     tmp.mkdir(parents=True, exist_ok=True)
     return tmp
+
+
+def cleanup_mei(max_age=60):
+    base = Path(tempfile.gettempdir())
+    cur = getattr(sys, "_MEIPASS", "")
+    try:
+        entries = list(base.glob("_MEI*"))
+    except Exception:
+        return 0
+    removed = 0
+    now = time.time()
+    for d in entries:
+        try:
+            if cur and os.path.normcase(str(d)) == os.path.normcase(str(cur)):
+                continue
+            if now - d.stat().st_mtime < max_age:
+                continue
+            shutil.rmtree(str(d), ignore_errors=True)
+            removed += 1
+        except Exception:
+            pass
+    return removed
 
 
 def cleanup_old():
@@ -282,15 +315,17 @@ def cleanup_old():
 
 
 def read_result():
-    p = Path(tempfile.gettempdir()) / "Pd2QShot_update" / "apply.result"
-    if not p.exists():
-        return ""
-    try:
-        text = p.read_text(encoding="utf-8", errors="ignore").strip()
-        p.unlink()
-    except Exception:
-        return ""
-    return text
+    for p in (update_dir() / "apply.result",
+              Path(tempfile.gettempdir()) / "Pd2QShot_update" / "apply.result"):
+        if not p.exists():
+            continue
+        try:
+            text = p.read_text(encoding="utf-8", errors="ignore").strip()
+            p.unlink()
+        except Exception:
+            return ""
+        return text
+    return ""
 
 
 def launch_updater(new_exe, tray_restart=True):
@@ -403,13 +438,59 @@ try {
 } catch {
     Note 'old file still locked, will retry on next start'
 }
+$sd = 0
+try {
+    Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter '_MEI*' -ErrorAction SilentlyContinue | ForEach-Object {
+        try {
+            Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction Stop
+            $sd = $sd + 1
+        } catch {
+        }
+    }
+} catch {
+}
+Note ('cleared stale runtime dirs ' + $sd)
+$sp = Split-Path -Path $source -Parent
+if ($sp -and (Test-Path -LiteralPath $sp)) {
+    try {
+        Get-ChildItem -LiteralPath $sp -File -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
+    } catch {
+    }
+}
 Finish 'OK' 'update applied'
-Start-Sleep -Milliseconds 200
-if ($runargs -eq '') {
-    Start-Process -FilePath $target
+$launched = $false
+$k = 0
+$cwd = Split-Path -Path $target -Parent
+while ($k -lt 3) {
+    $k = $k + 1
+    try {
+        if ($runargs -eq '') {
+            $np = Start-Process -FilePath $target -WorkingDirectory $cwd -PassThru -ErrorAction Stop
+        } else {
+            $np = Start-Process -FilePath $target -ArgumentList $runargs -WorkingDirectory $cwd -PassThru -ErrorAction Stop
+        }
+        Start-Sleep -Seconds 8
+        $alive = $false
+        try {
+            $alive = -not (Get-Process -Id $np.Id -ErrorAction Stop).HasExited
+        } catch {
+        }
+        if ($alive) {
+            $launched = $true
+            break
+        }
+        Note ('relaunch try ' + $k + ' exited early')
+    } catch {
+        Note ('relaunch try ' + $k + ' failed ' + $_.Exception.Message)
+    }
+    Start-Sleep -Milliseconds 800
+}
+if ($launched) {
+    Note 'relaunched'
 } else {
-    Start-Process -FilePath $target -ArgumentList $runargs
+    Finish 'FAIL' 'update applied but relaunch failed'
 }
 Remove-Item -LiteralPath $PSCommandPath -Force
+exit 0
 """
 

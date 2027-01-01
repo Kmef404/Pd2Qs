@@ -135,6 +135,10 @@ class MainApp(QObject):
         except Exception:
             pass
         try:
+            upd.cleanup_mei()
+        except Exception:
+            pass
+        try:
             text = upd.read_result()
         except Exception:
             text = ""
