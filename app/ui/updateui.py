@@ -20,7 +20,20 @@ QLabel#UpdTitle { color: #f2f2f6; font-family: "Microsoft YaHei UI"; font-size: 
 QLabel#UpdSub { color: #8b8b96; font-family: "Microsoft YaHei UI"; font-size: 12px; }
 QLabel#UpdState { color: #9a9aa5; font-family: "Microsoft YaHei UI"; font-size: 12px; }
 QTextBrowser { background: #16161b; border: 1px solid #26262e; border-radius: 8px;
-    color: #cfcfd8; font-family: "Microsoft YaHei UI"; font-size: 12px; padding: 8px; }
+    color: #cfcfd8; font-family: "Microsoft YaHei UI"; font-size: 12px; padding: 8px 4px 8px 8px; }
+QScrollBar:vertical { background: transparent; width: 12px; margin: 0; border: none; }
+QScrollBar::handle:vertical { background: rgba(226,226,236,150); border-radius: 4px;
+    min-height: 32px; margin: 3px; }
+QScrollBar::handle:vertical:hover { background: rgba(240,240,248,210); }
+QScrollBar::handle:vertical:pressed { background: rgba(255,255,255,245); }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; border: none; background: none; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
+QScrollBar:horizontal { background: transparent; height: 12px; margin: 0; border: none; }
+QScrollBar::handle:horizontal { background: rgba(226,226,236,150); border-radius: 4px;
+    min-width: 32px; margin: 3px; }
+QScrollBar::handle:horizontal:hover { background: rgba(240,240,248,210); }
+QScrollBar::add-line:horizontal, QScrollBar::sub-line:horizontal { width: 0; border: none; background: none; }
+QScrollBar::add-page:horizontal, QScrollBar::sub-page:horizontal { background: none; }
 QProgressBar { background: #20202a; border: none; border-radius: 3px; }
 QProgressBar::chunk { background: #2d6cff; border-radius: 3px; }
 QPushButton { background: #2b2b33; color: #e6e6ec; border: 1px solid #3a3a44;
@@ -36,6 +49,7 @@ QPushButton#UpdClose:hover { color: #ffffff; background: #2c2c36; border-radius:
 
 class UpdateDialog(QWidget):
     startRequested = Signal()
+    backgroundRequested = Signal()
     dismissed = Signal()
 
     def __init__(self, info, parent=None):
@@ -107,8 +121,9 @@ class UpdateDialog(QWidget):
         self.state = QLabel("")
         self.state.setObjectName("UpdState")
         foot.addWidget(self.state, 1)
-        self.btn_later = QPushButton("稍后")
-        self.btn_later.clicked.connect(self._later)
+        self.btn_later = QPushButton("后台更新")
+        self.btn_later.setToolTip("收起主界面到托盘，在后台把更新下完并重启")
+        self.btn_later.clicked.connect(self.background)
         foot.addWidget(self.btn_later)
         self.btn_go = QPushButton("立即更新" if info.get("asset") else "前往仓库")
         self.btn_go.setObjectName("Primary")
@@ -142,6 +157,12 @@ class UpdateDialog(QWidget):
             return
         self.hide()
         self.dismissed.emit()
+
+    def background(self):
+        if self._done or not self._info.get("asset"):
+            return
+        self.hide()
+        self.backgroundRequested.emit()
 
     def begin_download(self):
         self._done = False

@@ -127,6 +127,18 @@ def _asset_sources(asset):
     return out
 
 
+def _dl_note(msg):
+    try:
+        p = Path(tempfile.gettempdir()) / "Pd2QShot_update" / "dl.log"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        if p.exists() and p.stat().st_size > 65536:
+            p.unlink()
+        with open(p, "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%H:%M:%S"), msg))
+    except Exception:
+        pass
+
+
 def download(asset, dest_dir, progress, stopped=None):
     urls = _asset_sources(asset)
     if not urls:
@@ -139,11 +151,16 @@ def download(asset, dest_dir, progress, stopped=None):
     total = int(asset.get("size") or 0)
     last_err = None
     progress(0, total)
-    for url in urls:
-        for attempt in range(4):
-            got = part.stat().st_size if part.exists() else 0
-            if total and got >= total:
-                break
+    _dl_note("begin total=%d urls=%d" % (total, len(urls)))
+    fails = 0
+    rounds = 0
+    while fails < 10 and rounds < 200:
+        rounds += 1
+        got = part.stat().st_size if part.exists() else 0
+        if total and got >= total:
+            break
+        moved = 0
+        for url in urls:
             headers = {
                 "User-Agent": UA,
                 "Accept": "application/octet-stream",
@@ -153,15 +170,19 @@ def download(asset, dest_dir, progress, stopped=None):
                 headers["Range"] = "bytes=%d-" % got
             try:
                 req = Request(url, headers=headers)
-                with urlopen(req, timeout=20) as r:
+                with urlopen(req, timeout=15) as r:
                     status = int(getattr(r, "status", 200) or 200)
                     if got > 0 and status != 206:
                         got = 0
+                        moved = 0
                         part.unlink(missing_ok=True)
                     if not total:
                         total = int(r.headers.get("Content-Length") or 0) + got
                     mode = "ab" if got else "wb"
+                    _dl_note("open %s status=%d from=%d" % (url.split("?")[0][-40:], status, got))
                     progress(got, total)
+                    stall_at = time.time()
+                    stall_bytes = got
                     with open(part, mode) as f:
                         while True:
                             if stopped is not None and stopped():
@@ -171,27 +192,50 @@ def download(asset, dest_dir, progress, stopped=None):
                                 break
                             f.write(chunk)
                             got += len(chunk)
+                            moved += len(chunk)
                             progress(got, total)
+                            if time.time() - stall_at > 20:
+                                if got - stall_bytes < 262144:
+                                    _dl_note("stalled at %d" % got)
+                                    last_err = "连接停滞，正在续传"
+                                    break
+                                stall_at = time.time()
+                                stall_bytes = got
                 if total and got >= total:
                     break
+                last_err = last_err or "连接提前结束"
+                _dl_note("stream end got=%d moved=%d" % (got, moved))
             except UpdateError:
                 raise
             except HTTPError as e:
                 last_err = "HTTP %s" % e.code
+                _dl_note("http %s on %s" % (e.code, url.split("?")[0][-30:]))
             except URLError as e:
                 last_err = str(getattr(e, "reason", e))
+                _dl_note("urlerr %s" % last_err)
             except Exception as e:
                 last_err = str(e)
-            if attempt < 3:
-                time.sleep(0.6 + 0.6 * attempt)
+                _dl_note("err %s: %s" % (type(e).__name__, e))
+            if total and part.exists() and part.stat().st_size >= total:
+                break
+            if stopped is not None and stopped():
+                raise UpdateError("已取消下载")
+            time.sleep(0.4)
         if total and part.exists() and part.stat().st_size >= total:
             break
+        if moved > 0:
+            fails = 0
+        else:
+            fails += 1
+            time.sleep(min(1.6, 0.4 * fails))
     have = part.stat().st_size if part.exists() else 0
     if total and have < total:
-        part.unlink(missing_ok=True)
+        _dl_note("give up have=%d total=%d err=%s" % (have, total, last_err))
         raise UpdateError("下载失败：%s" % (last_err or "连接被中断"))
     if have <= 0:
+        _dl_note("give up empty err=%s" % last_err)
         raise UpdateError("下载失败：%s" % (last_err or "没有收到任何数据"))
+    _dl_note("done size=%d" % have)
     part.replace(dest)
     return dest
 

@@ -238,9 +238,22 @@ class MainApp(QObject):
             self.update_dialog.close()
         dlg = UpdateDialog(info)
         dlg.startRequested.connect(lambda: self._begin_update(info, False))
+        dlg.backgroundRequested.connect(lambda: self._background_update(info))
         dlg.destroyed.connect(lambda _=None: setattr(self, "update_dialog", None))
         self.update_dialog = dlg
         dlg.show_center(self.window)
+
+    def _background_update(self, info):
+        dlg = self.update_dialog
+        self.update_dialog = None
+        if dlg is not None:
+            dlg.hide()
+            dlg.deleteLater()
+        self.tray.showMessage(
+            APP_TITLE, "已转到后台更新，更新完会自动重新打开", make_app_icon(), 4000
+        )
+        self.window.hide()
+        QTimer.singleShot(150, lambda: self._silent_update(info))
 
     def _silent_update(self, info):
         if self.update_toast is not None:
@@ -324,11 +337,13 @@ class MainApp(QObject):
         else:
             if self.update_dialog is not None:
                 self.update_dialog.finish()
-        QTimer.singleShot(1300, lambda: self._apply_update(exe))
+        QTimer.singleShot(1300, lambda: self._apply_update(exe, quiet))
 
-    def _apply_update(self, exe):
+    def _apply_update(self, exe, to_tray=None):
+        if to_tray is None:
+            to_tray = self.tray_only
         try:
-            upd.launch_updater(exe, tray_restart=self.tray_only)
+            upd.launch_updater(exe, tray_restart=bool(to_tray))
         except Exception as e:
             text = "无法启动更新程序：%s" % e
             if self.update_dialog is not None:
