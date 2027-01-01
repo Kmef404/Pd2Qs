@@ -323,6 +323,17 @@ def _draw(p, name, color, s):
         p.setPen(Qt.NoPen)
         p.drawPath(path)
         return
+    if name == "gif":
+        p.setBrush(Qt.NoBrush)
+        _pen(p, color, 1.5 * f)
+        p.drawRoundedRect(QRectF(2.4 * f, 4.0 * f, 15.2 * f, 12.0 * f), 2.4 * f, 2.4 * f)
+        font = QFont("Segoe UI")
+        font.setPixelSize(int(6.6 * f))
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QPen(QColor(color)))
+        p.drawText(QRectF(2.4 * f, 3.6 * f, 15.2 * f, 12.4 * f), Qt.AlignCenter, "GIF")
+        return
     if name == "settings":
         p.drawEllipse(QRectF(4.4 * f, 4.4 * f, 11.2 * f, 11.2 * f))
         p.drawEllipse(QRectF(8.0 * f, 8.0 * f, 4.0 * f, 4.0 * f))

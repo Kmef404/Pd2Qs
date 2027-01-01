@@ -541,7 +541,7 @@ class ShotOverlay(QWidget):
             if self.sel.width() < 5 or self.sel.height() < 5:
                 self.sel = QRect()
                 self.mode_drag = None
-                if self.mode == "region":
+                if self.mode in ("region", "gif"):
                     self.cancel()
                 self.update()
                 return
@@ -562,7 +562,7 @@ class ShotOverlay(QWidget):
 
     def _finish_select(self):
         self.sel = self.sel.normalized()
-        if self.mode == "region":
+        if self.mode in ("region", "gif"):
             g = self.sel.translated(self.vrect.topLeft())
             self.regionSelected.emit(g, self.mode)
             self.close()

@@ -30,11 +30,14 @@ from app import update as upd
 from app.collage.window import CollageWindow
 from app.config import APP_NAME, APP_TITLE, CFG
 from app.hotkey import HotkeyManager, format_sequence
+from app.overlay.countdown import Countdown
 from app.overlay.shotwindow import ShotOverlay
 from app.pin.pinwindow import PinWindow
 from app.record.bar import RecordBar
+from app.record.gifjob import GifJob
 from app.record.recorder import FfmpegRecorder, default_ffmpeg, default_record_dir
 from app.ui.appicon import make_app_icon
+from app.ui.ball import FloatingBall
 from app.ui.mainwindow import MainWindow
 from app.ui.updateui import CheckDialog, UpdateDialog, UpdateToast
 
@@ -94,6 +97,11 @@ class MainApp(QObject):
         self.rec_timer.timeout.connect(self._tick_record)
         self.record_anchor = None
         self._pending = ""
+        self.gif_mode = False
+        self.gif_job = None
+        self.countdown = None
+        self.ball = None
+        self._ball_hidden = False
 
         self.window = MainWindow()
         self.window.setWindowIcon(make_app_icon())
@@ -101,7 +109,7 @@ class MainApp(QObject):
         self.window.settingsSaved.connect(self._on_settings_saved)
         self.window.quitRequested.connect(self.quit)
         self.window.updateCheckRequested.connect(lambda: self.check_update(True))
-
+        self.window.settings_panel.ballToggled.connect(self._apply_ball)
         self.tray = QSystemTrayIcon(make_app_icon(), self)
         self.tray.setToolTip(APP_TITLE)
         self.menu = self._build_menu()
@@ -115,6 +123,7 @@ class MainApp(QObject):
         self.hotkeys.triggered.connect(self._on_hotkey)
         self.hotkeys.failed.connect(self._on_hotkey_failed)
         self.register_hotkeys()
+        self._apply_ball(bool(CFG.get("ball_enabled", True)))
 
         self.update_info = None
         self.update_dialog = None
@@ -378,11 +387,15 @@ class MainApp(QObject):
         self.a_record_full.triggered.connect(self.record_fullscreen)
         self.a_record_region = QAction("录屏 · 框选区域", m)
         self.a_record_region.triggered.connect(self.record_region)
+        self.a_gif = QAction("GIF · 框选录制", m)
+        self.a_gif.triggered.connect(self.gif_region)
         self.a_stop = QAction("停止录制", m)
         self.a_stop.triggered.connect(self.stop_recording)
         self.a_stop.setEnabled(False)
         self.a_pin = QAction("贴图（从图片库）", m)
         self.a_pin.triggered.connect(self.pin_picker)
+        self.a_clear = QAction("清空屏幕上的贴图", m)
+        self.a_clear.triggered.connect(self.clear_pins)
         self.a_collage = QAction("拼图", m)
         self.a_collage.triggered.connect(lambda: self.open_collage(None))
         self.a_settings = QAction("设置…", m)
@@ -399,9 +412,11 @@ class MainApp(QObject):
         m.addSeparator()
         m.addAction(self.a_record_full)
         m.addAction(self.a_record_region)
+        m.addAction(self.a_gif)
         m.addAction(self.a_stop)
         m.addSeparator()
         m.addAction(self.a_pin)
+        m.addAction(self.a_clear)
         m.addAction(self.a_collage)
         m.addAction(self.a_update)
         m.addAction(self.a_settings)
@@ -416,8 +431,10 @@ class MainApp(QObject):
                 self.a_trans,
                 self.a_record_full,
                 self.a_record_region,
+                self.a_gif,
                 self.a_stop,
                 self.a_pin,
+                self.a_clear,
                 self.a_collage,
                 self.a_settings,
                 self.a_quit,
@@ -431,7 +448,9 @@ class MainApp(QObject):
             (self.a_long, "hotkey_longshot"),
             (self.a_trans, "hotkey_trans"),
             (self.a_record_full, "hotkey_record"),
+            (self.a_gif, "hotkey_gif"),
             (self.a_pin, "hotkey_pin"),
+            (self.a_clear, "hotkey_clear_pin"),
         ):
             base = self._menu_base.get(a, a.text().split("\t")[0])
             seq = CFG.get(key)
@@ -455,7 +474,7 @@ class MainApp(QObject):
     def register_hotkeys(self):
         mapping = {}
         for key in ("hotkey_shot", "hotkey_longshot", "hotkey_ocr", "hotkey_trans",
-                    "hotkey_record", "hotkey_pin"):
+                    "hotkey_record", "hotkey_pin", "hotkey_gif", "hotkey_clear_pin"):
             seq = CFG.get(key)
             if seq:
                 mapping[key] = seq
@@ -465,6 +484,7 @@ class MainApp(QObject):
     def _on_settings_saved(self):
         self.hotkeys.unregister_all()
         self.register_hotkeys()
+        self._apply_ball(bool(CFG.get("ball_enabled", True)))
 
     def _on_hotkey_failed(self, seqs):
         self.status("快捷键被占用：%s，可在设置里换一个组合" % "、".join(seqs), 8000)
@@ -489,6 +509,10 @@ class MainApp(QObject):
                 self.record_fullscreen()
         elif name == "hotkey_pin":
             self.pin_picker()
+        elif name == "hotkey_gif":
+            self.gif_region()
+        elif name == "hotkey_clear_pin":
+            self.clear_pins()
 
     def on_action(self, key):
         if key == "shot":
@@ -503,22 +527,123 @@ class MainApp(QObject):
             self.record_fullscreen()
         elif key == "record_region":
             self.record_region()
+        elif key == "gif":
+            self.gif_region()
         elif key == "stop":
             self.stop_recording()
         elif key == "pin":
             self.pin_picker()
+        elif key == "clear_pin":
+            self.clear_pins()
         elif key == "collage":
             self.open_collage(None)
+        elif key == "settings":
+            self.open_settings()
 
     def _hide_window(self):
         if self.window is not None and self.window.isVisible():
             self.window.hide()
 
+    def _apply_ball(self, on):
+        if on:
+            if self.ball is not None:
+                try:
+                    self.ball.show()
+                    self.ball.raise_()
+                    return
+                except RuntimeError:
+                    self.ball = None
+            b = FloatingBall()
+            b.setWindowIcon(make_app_icon())
+            b.action.connect(self.on_action)
+            self.ball = b
+            b.show()
+            b.raise_()
+            return
+        b = self.ball
+        self.ball = None
+        if b is not None:
+            try:
+                b.close()
+                b.deleteLater()
+            except RuntimeError:
+                pass
+            self.status("悬浮球已关闭", 3000)
+
+    def _delay_of(self, key):
+        try:
+            return max(0, min(60, int(CFG.get(key, 0) or 0)))
+        except Exception:
+            return 0
+
+    def _run_later(self, key, fn):
+        d = self._delay_of(key)
+        if d <= 0:
+            QTimer.singleShot(140, fn)
+            return
+        self._close_countdown()
+        cd = Countdown(d, "秒后开始，点一下这里取消")
+        cd.done.connect(fn)
+        cd.cancelled.connect(lambda: self._on_delay_cancelled())
+        self.countdown = cd
+        cd.start()
+
+    def _on_delay_cancelled(self):
+        self.countdown = None
+        self.status("已取消", 2500)
+        self._ball_resume()
+
+    def _close_countdown(self):
+        cd = self.countdown
+        self.countdown = None
+        if cd is None:
+            return
+        try:
+            cd.stop()
+            cd.deleteLater()
+        except RuntimeError:
+            pass
+
+    def _ball_suspend(self):
+        self._ball_hidden = True
+        if self.ball is not None:
+            try:
+                self.ball.hide()
+            except RuntimeError:
+                pass
+
+    def _ball_resume(self):
+        if self.recorder.is_running() or self.overlay is not None:
+            return
+        self._ball_hidden = False
+        if not CFG.get("ball_enabled", True) or self.ball is None:
+            return
+        try:
+            self.ball.show()
+            self.ball.raise_()
+        except RuntimeError:
+            pass
+
+    def clear_pins(self):
+        n = len(self.pins)
+        for w in list(self.pins):
+            try:
+                w.close()
+            except RuntimeError:
+                pass
+        self.pins.clear()
+        if n:
+            self.status("已清空屏幕上的 %d 张贴图" % n, 3000)
+        else:
+            self.status("屏幕上没有贴图", 2500)
+
     def _spawn_overlay(self, mode):
+        self._close_countdown()
         try:
             ov = ShotOverlay(mode=mode)
         except Exception as e:
             self.status("无法开始：%s" % e, 6000)
+            self._ball_resume()
             return
         self.overlay = ov
         ov.copied.connect(self._on_copied)
@@ -528,24 +653,31 @@ class MainApp(QObject):
         ov.cancelled.connect(self._clear_overlay)
         ov.regionSelected.connect(self._on_region_selected)
         ov.notify.connect(lambda t: self.status(t, 5000))
-        ov.destroyed.connect(lambda _=None: setattr(self, "overlay", None))
+        ov.destroyed.connect(self._overlay_gone)
         ov.start()
+
+    def _overlay_gone(self, *_):
+        self.overlay = None
+        self._ball_resume()
 
     def take_shot(self):
         if self.overlay is not None:
             return
+        self._ball_suspend()
         self._hide_window()
-        QTimer.singleShot(140, lambda: self._spawn_overlay("shot"))
+        self._run_later("delay_shot", lambda: self._spawn_overlay("shot"))
 
     def take_longshot(self):
         if self.overlay is not None:
             return
+        self._ball_suspend()
         self._hide_window()
         QTimer.singleShot(140, lambda: self._spawn_overlay("longshot"))
 
     def take_ocr(self):
         if self.overlay is not None:
             return
+        self._ball_suspend()
         self._hide_window()
         QTimer.singleShot(140, lambda: self._spawn_overlay("ocr"))
 
@@ -559,11 +691,13 @@ class MainApp(QObject):
             self.show_window()
             self.window.goto(1)
             return
+        self._ball_suspend()
         self._hide_window()
         QTimer.singleShot(140, lambda: self._spawn_overlay("translate"))
 
     def _clear_overlay(self):
         self.overlay = None
+        self._ball_resume()
 
     def _shot_dir(self):
         d = Path(CFG.get("save_dir") or (Path.home() / "Pictures" / APP_TITLE))
@@ -628,6 +762,7 @@ class MainApp(QObject):
             dpr = QGuiApplication.primaryScreen().devicePixelRatio()
         pw = PinWindow(img, dpr, pos)
         pw.closed.connect(self._remove_pin)
+        pw.clearAllRequested.connect(self.clear_pins)
         self.pins.append(pw)
         pw.show()
         pw.raise_()
@@ -712,7 +847,13 @@ class MainApp(QObject):
             self.stop_recording()
             return
         self.record_anchor = None
+        self._ball_suspend()
         self._hide_window()
+        self._run_later("delay_record", self._record_full_now)
+
+    def _record_full_now(self):
+        self.record_anchor = None
+        self.gif_mode = False
         self.start_recording(self._virtual_physical(), None)
 
     def record_region(self):
@@ -721,8 +862,19 @@ class MainApp(QObject):
             return
         if self.overlay is not None:
             return
+        self._ball_suspend()
         self._hide_window()
-        QTimer.singleShot(140, lambda: self._spawn_overlay("region"))
+        self._run_later("delay_record", lambda: self._spawn_overlay("region"))
+
+    def gif_region(self):
+        if self.recorder.is_running():
+            self.status("正在录制，先停止当前录制再录 GIF", 4000)
+            return
+        if self.overlay is not None:
+            return
+        self._ball_suspend()
+        self._hide_window()
+        self._run_later("delay_gif", lambda: self._spawn_overlay("gif"))
 
     def _on_region_selected(self, rect, mode):
         self.overlay = None
@@ -735,20 +887,28 @@ class MainApp(QObject):
             int(round(rect.height() * dpr)),
         )
         self.record_anchor = rect
-        self.start_recording(phys, rect)
+        self.start_recording(phys, rect, gif=(mode == "gif"))
 
-    def start_recording(self, rect_phys, anchor):
+    def start_recording(self, rect_phys, anchor, gif=False):
         exe = default_ffmpeg()
         if not Path(exe).exists() and exe != "ffmpeg":
             self.status("找不到 ffmpeg.exe，请到设置里指定路径", 8000)
             self.show_window()
             self.window.goto(1)
             return
+        self.gif_mode = bool(gif)
+        out_dir = default_record_dir()
+        if gif:
+            out_dir = Path(tempfile.gettempdir()) / "Pd2QShot_gif"
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+            except Exception:
+                pass
         ok, msg = self.recorder.start(
             rect_phys,
             fps=int(CFG.get("record_fps", 30)),
             quality=CFG.get("record_quality") or "high",
-            out_dir=default_record_dir(),
+            out_dir=out_dir,
         )
         if not ok:
             self.status("无法开始录制：%s" % msg, 6000)
@@ -756,7 +916,10 @@ class MainApp(QObject):
         self.a_stop.setEnabled(True)
         self.recbar.start("%d × %d" % (rect_phys[2], rect_phys[3]), anchor)
         self.rec_timer.start(200)
-        self.status("开始录制 %d × %d" % (rect_phys[2], rect_phys[3]), 3000)
+        if gif:
+            self.status("开始录 GIF %d × %d，停止后自动转成动图" % (rect_phys[2], rect_phys[3]), 4000)
+        else:
+            self.status("开始录制 %d × %d" % (rect_phys[2], rect_phys[3]), 3000)
 
     def toggle_pause(self):
         if not self.recorder.is_running():
@@ -786,10 +949,44 @@ class MainApp(QObject):
         self.recbar.set_paused(False)
         self.recbar.hide()
         self.a_stop.setEnabled(False)
+        self._ball_resume()
+        if ok and self.gif_mode and path:
+            self.gif_mode = False
+            self._make_gif(path)
+            return
+        self.gif_mode = False
         if ok:
             self.status("录制完成 %s（%.1f 秒）" % (Path(path).name, dur), 6000)
         else:
             self.status("录制失败，检查 ffmpeg 与编码设置", 6000)
+        if self.window.isVisible():
+            self.window.refresh_recent()
+
+    def _make_gif(self, src):
+        d = self._shot_dir()
+        dst = d / ("动图_%s.gif" % datetime.now().strftime("%Y%m%d_%H%M%S"))
+        self.status("正在把录到的画面转成 GIF…", 8000)
+        job = GifJob(
+            src,
+            dst,
+            int(CFG.get("gif_fps", 12) or 12),
+            int(CFG.get("gif_width", 800) or 800),
+            self,
+        )
+        job.finished_ok.connect(self._on_gif_done)
+        self.gif_job = job
+        job.start()
+
+    def _on_gif_done(self, path, ok):
+        self.gif_job = None
+        if ok:
+            try:
+                size = Path(path).stat().st_size / 1048576.0
+            except Exception:
+                size = 0.0
+            self.status("GIF 已保存 %s（%.1f MB）" % (Path(path).name, size), 7000)
+        else:
+            self.status("GIF 生成失败，检查 ffmpeg 与录屏设置", 7000)
         if self.window.isVisible():
             self.window.refresh_recent()
 
@@ -798,6 +995,15 @@ class MainApp(QObject):
             self.rec_timer.stop()
             if self.recorder.is_running():
                 self.recorder.stop()
+        except Exception:
+            pass
+        try:
+            self._close_countdown()
+        except Exception:
+            pass
+        try:
+            if self.ball is not None:
+                self.ball.close()
         except Exception:
             pass
         try:

@@ -18,6 +18,7 @@ from ..config import CFG
 
 class PinWindow(QWidget):
     closed = Signal(object)
+    clearAllRequested = Signal()
 
     def __init__(self, image, dpr=1.0, pos=None, parent=None):
         super().__init__(
@@ -91,7 +92,9 @@ class PinWindow(QWidget):
         self.resize(self._rotated_size())
 
     def _min_scale(self):
-        return 0.02
+        w = max(1, self.img.width())
+        h = max(1, self.img.height())
+        return max(0.02, 46.0 / w, 34.0 / h)
 
     def _max_scale(self):
         scr = self.screen() or QGuiApplication.primaryScreen()
@@ -213,6 +216,8 @@ class PinWindow(QWidget):
                 g.setRight(max(g.left() + 20, g.right() + d.x()))
             if "b" in self._resize_edge:
                 g.setBottom(max(g.top() + 20, g.bottom() + d.y()))
+            if g.width() < 46 or g.height() < 34:
+                return
             self.setGeometry(g)
             base = self.img.size()
             self.scale = g.width() / max(1, base.width())
@@ -344,6 +349,9 @@ class PinWindow(QWidget):
         a_ct.triggered.connect(self.toggle_click_through)
         m.addAction(a_ct)
         m.addSeparator()
+        a_all = QAction("清空屏幕上的贴图", m)
+        a_all.triggered.connect(self.clearAllRequested.emit)
+        m.addAction(a_all)
         a_close = QAction("关闭", m)
         a_close.triggered.connect(self.close)
         m.addAction(a_close)
