@@ -138,6 +138,7 @@ def download(asset, dest_dir, progress, stopped=None):
     part = dest_dir / (name + ".part")
     total = int(asset.get("size") or 0)
     last_err = None
+    progress(0, total)
     for url in urls:
         for attempt in range(4):
             got = part.stat().st_size if part.exists() else 0
@@ -152,7 +153,7 @@ def download(asset, dest_dir, progress, stopped=None):
                 headers["Range"] = "bytes=%d-" % got
             try:
                 req = Request(url, headers=headers)
-                with urlopen(req, timeout=45) as r:
+                with urlopen(req, timeout=20) as r:
                     status = int(getattr(r, "status", 200) or 200)
                     if got > 0 and status != 206:
                         got = 0
@@ -160,6 +161,7 @@ def download(asset, dest_dir, progress, stopped=None):
                     if not total:
                         total = int(r.headers.get("Content-Length") or 0) + got
                     mode = "ab" if got else "wb"
+                    progress(got, total)
                     with open(part, mode) as f:
                         while True:
                             if stopped is not None and stopped():
@@ -181,7 +183,7 @@ def download(asset, dest_dir, progress, stopped=None):
             except Exception as e:
                 last_err = str(e)
             if attempt < 3:
-                time.sleep(1.5 * (attempt + 1))
+                time.sleep(0.6 + 0.6 * attempt)
         if total and part.exists() and part.stat().st_size >= total:
             break
     have = part.stat().st_size if part.exists() else 0
@@ -219,30 +221,52 @@ def can_self_update():
     return os.name == "nt" and bool(getattr(sys, "frozen", False))
 
 
+def update_dir():
+    tmp = Path(tempfile.gettempdir()) / "Pd2QShot_update"
+    tmp.mkdir(parents=True, exist_ok=True)
+    return tmp
+
+
+def cleanup_old():
+    target = Path(sys.executable)
+    old = target.parent / (target.name + ".old")
+    if old.exists():
+        try:
+            old.unlink()
+        except Exception:
+            pass
+
+
+def read_result():
+    p = Path(tempfile.gettempdir()) / "Pd2QShot_update" / "apply.result"
+    if not p.exists():
+        return ""
+    try:
+        text = p.read_text(encoding="utf-8", errors="ignore").strip()
+        p.unlink()
+    except Exception:
+        return ""
+    return text
+
+
 def launch_updater(new_exe, tray_restart=True):
     if not can_self_update():
         raise UpdateError("源码运行模式不支持自替换")
     target = Path(sys.executable)
     new_exe = Path(new_exe)
-    tmp = Path(tempfile.gettempdir()) / "Pd2QShot_update"
-    tmp.mkdir(parents=True, exist_ok=True)
+    tmp = update_dir()
+    log = tmp / "apply.log"
+    result = tmp / "apply.result"
     script = tmp / "apply_update.ps1"
-    args = "'--tray'" if tray_restart else "''"
-    body = (
-        "$ErrorActionPreference = 'SilentlyContinue'\r\n"
-        "$target = '%s'\r\n"
-        "$source = '%s'\r\n"
-        "for ($i = 0; $i -lt 120; $i++) {\r\n"
-        "    if (Test-Path -LiteralPath $source) {\r\n"
-        "        Copy-Item -LiteralPath $source -Destination $target -Force -ErrorAction SilentlyContinue\r\n"
-        "        if ($?) { break }\r\n"
-        "    }\r\n"
-        "    Start-Sleep -Milliseconds 800\r\n"
-        "}\r\n"
-        "Start-Sleep -Milliseconds 600\r\n"
-        "Start-Process -FilePath $target -ArgumentList %s\r\n"
-        "Remove-Item -LiteralPath $PSCommandPath -Force -ErrorAction SilentlyContinue\r\n"
-    ) % (target, new_exe, args)
+    arg = "--tray" if tray_restart else ""
+    body = UPDATER_TEMPLATE
+    body = body.replace("@SCRIPT@", str(script))
+    body = body.replace("@LOG@", str(log))
+    body = body.replace("@RESULT@", str(result))
+    body = body.replace("@TARGET@", str(target))
+    body = body.replace("@SOURCE@", str(new_exe))
+    body = body.replace("@ARGS@", arg)
+    body = body.replace("@PID@", str(os.getpid()))
     script.write_text(body, encoding="utf-8-sig")
     flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
     subprocess.Popen(
@@ -252,3 +276,96 @@ def launch_updater(new_exe, tray_restart=True):
         close_fds=True,
     )
     return True
+
+
+UPDATER_TEMPLATE = r"""$ErrorActionPreference = 'SilentlyContinue'
+$log = '@LOG@'
+$result = '@RESULT@'
+$target = '@TARGET@'
+$source = '@SOURCE@'
+$old = $target + '.old'
+$runargs = '@ARGS@'
+$oldpid = @PID@
+function Note($m) {
+    $line = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') + ' ' + $m
+    Add-Content -LiteralPath $log -Value $line -Encoding utf8
+}
+function Finish($state, $msg) {
+    Note $msg
+    Set-Content -LiteralPath $result -Value ($state + ' ' + $msg) -Encoding utf8
+}
+Note 'updater begin'
+$n = 0
+while ($n -lt 120) {
+    $alive = $false
+    try {
+        $p = Get-Process -Id $oldpid -ErrorAction Stop
+        if (-not $p.HasExited) { $alive = $true }
+    } catch {
+        $alive = $false
+    }
+    if (-not $alive) { break }
+    Start-Sleep -Milliseconds 250
+    $n = $n + 1
+}
+Note ('old process exited after ' + $n + ' ticks')
+Start-Sleep -Milliseconds 400
+$ok = $false
+$i = 0
+while ($i -lt 60) {
+    $i = $i + 1
+    try {
+        if (Test-Path -LiteralPath $old) {
+            Remove-Item -LiteralPath $old -Force -ErrorAction Stop
+        }
+        [IO.File]::Move($target, $old)
+    } catch {
+        Note ('rename failed ' + $i + ' : ' + $_.Exception.Message)
+        Start-Sleep -Milliseconds 400
+        if (-not (Test-Path -LiteralPath $target)) {
+            if (Test-Path -LiteralPath $old) {
+                try { [IO.File]::Move($old, $target) } catch { Note 'restore failed' }
+            }
+        }
+        continue
+    }
+    try {
+        [IO.File]::Move($source, $target)
+        $ok = $true
+        break
+    } catch {
+        Note ('move failed ' + $i + ' : ' + $_.Exception.Message)
+        try { [IO.File]::Move($old, $target) } catch { Note 'restore after move failed' }
+    }
+    Start-Sleep -Milliseconds 400
+}
+if (-not $ok) {
+    Finish 'FAIL' 'replace failed, old file kept'
+    if (Test-Path -LiteralPath $target) {
+        if ($runargs -eq '') {
+            Start-Process -FilePath $target
+        } else {
+            Start-Process -FilePath $target -ArgumentList $runargs
+        }
+    }
+    Remove-Item -LiteralPath $PSCommandPath -Force
+    exit 1
+}
+Note 'replace ok'
+try {
+    if (Test-Path -LiteralPath $old) {
+        Remove-Item -LiteralPath $old -Force -ErrorAction Stop
+    }
+} catch {
+    Note 'old file still locked, will retry on next start'
+}
+Finish 'OK' 'update applied'
+Start-Sleep -Milliseconds 200
+if ($runargs -eq '') {
+    Start-Process -FilePath $target
+} else {
+    Start-Process -FilePath $target -ArgumentList $runargs
+}
+Remove-Item -LiteralPath $PSCommandPath -Force
+"""
+

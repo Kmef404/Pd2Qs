@@ -143,6 +143,14 @@ class UpdateDialog(QWidget):
         self.hide()
         self.dismissed.emit()
 
+    def begin_download(self):
+        self._done = False
+        self.bar.show()
+        self.bar.setRange(0, 0)
+        self.state.setText("正在连接更新服务器…")
+        self.btn_go.setEnabled(False)
+        self.btn_go.setText("正在更新")
+
     def set_progress(self, got, total):
         self.bar.show()
         if self.btn_go.isEnabled():
