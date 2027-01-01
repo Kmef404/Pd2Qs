@@ -13,6 +13,7 @@ except Exception:
         return True
 
 from PySide6.QtCore import (
+    QElapsedTimer,
     QEvent,
     QEasingCurve,
     QPoint,
@@ -318,7 +319,9 @@ class FloatingBall(QWidget):
         self.anim.finished.connect(self._on_anim_done)
         self.sway = QTimer(self)
         self.sway.setInterval(45)
+        self.sway.setTimerType(Qt.PreciseTimer)
         self.sway.timeout.connect(self._sway_tick)
+        self.clock = QElapsedTimer()
         self.out_timer = QTimer(self)
         self.out_timer.setSingleShot(True)
         self.out_timer.setInterval(170)
@@ -418,7 +421,12 @@ class FloatingBall(QWidget):
             return QRect(g.right() - 69 + dx, c - 28, BALL, BALL)
         if self.side == "t":
             dy = int(-64 * (1.0 - self.peek))
-            sway = int(10 * math.sin(self.phase) * self.peek)
+            if self._top_mode() == "hang":
+                dx = 22.0 * math.sin(self.phase) * self.peek
+                lng = 59.0
+                ty = g.top() + 1.0 + math.sqrt(max(1.0, lng * lng - dx * dx)) - 10.0
+                return QRect(c - 28 + int(round(dx)), int(round(ty)), BALL, BALL)
+            sway = int(10.0 * math.sin(self.phase) * self.peek)
             return QRect(c - 28 + sway, g.top() + 60 + dy, BALL, BALL)
         if self.side == "b":
             dy = int(66 * (1.0 - self.peek))
@@ -435,10 +443,13 @@ class FloatingBall(QWidget):
             self.center_pos = int(center)
         self.sway.stop()
         self.phase = 0.0
+        self.sway.setInterval(45)
         if side == "t" and self._top_mode() == "hang":
             self.peek = 1.0
             self.hover = True
             self.setGeometry(self._win_screen_rect())
+            self.sway.setInterval(16)
+            self.sway.start()
         else:
             self.peek = 0.0
             self.hover = False
@@ -493,7 +504,17 @@ class FloatingBall(QWidget):
             self.sway.start()
 
     def _sway_tick(self):
-        self.phase += 0.26
+        if self.clock.isValid():
+            ms = self.clock.restart()
+        else:
+            self.clock.start()
+            ms = 16
+        if ms > 60 or ms <= 0:
+            ms = 16
+        if self.side == "t" and self._top_mode() == "hang":
+            self.phase += ms / 1000.0 * (2.0 * math.pi / 4.5)
+        else:
+            self.phase += 0.26
         if self.phase > 60.0:
             self.phase = 0.0
         self.update()
@@ -656,6 +677,7 @@ class FloatingBall(QWidget):
         m.gone.connect(self._menu_gone)
         self.menu = m
         if self.side:
+            self.sway.stop()
             self.setGeometry(self._win_screen_rect())
             self.hover = True
             self.peek = max(self.peek, 0.999)
@@ -667,6 +689,9 @@ class FloatingBall(QWidget):
 
     def _menu_gone(self):
         self.menu = None
+        if self.side == "t" and self._top_mode() == "hang":
+            self.sway.start()
+            return
         if self.side:
             self._peek_off()
 
@@ -693,17 +718,36 @@ class FloatingBall(QWidget):
             ball = self._ball_screen_rect().translated(-pos)
             alpha = max(0.0, 1.0 - self.peek * 1.55)
             mode = self._top_mode() if self.side == "t" else ""
-            if alpha > 0.02 and mode != "hang":
+            if mode == "hang":
+                dx, tip_y = self._hang_tip()
+                ballf = QRectF(
+                    self.width() / 2.0 - BALL / 2.0 + dx,
+                    tip_y - 10.0,
+                    float(BALL),
+                    float(BALL),
+                )
+                if self.peek > 0.04:
+                    self._paint_hang(p, strip, QPointF(ballf.center().x(), tip_y))
+                self._paint_ball(p, ballf, 1.0)
+                p.end()
+                return
+            if alpha > 0.02:
                 self._paint_strip(p, strip, alpha)
             if self.peek > 0.04:
-                if self.side == "t" and mode != "strip":
-                    self._paint_hang(p, strip, ball)
+                if self.side == "t":
+                    self._paint_hang(p, strip, QPointF(ball.center().x(), float(ball.top() + 10)))
                 if self.side == "b":
                     self._paint_base(p, strip, ball)
             self._paint_ball(p, ball, min(1.0, self.peek * 1.2))
         else:
             self._paint_ball(p, QRect(HALO, HALO, BALL, BALL), 1.0)
         p.end()
+
+    def _hang_tip(self):
+        dx = 22.0 * math.sin(self.phase) * self.peek
+        lng = 59.0
+        ty = 1.0 + math.sqrt(max(1.0, lng * lng - dx * dx))
+        return dx, ty
 
     def _paint_strip(self, p, r, alpha):
         p.setOpacity(alpha)
@@ -728,15 +772,14 @@ class FloatingBall(QWidget):
         p.drawRoundedRect(QRectF(r).adjusted(3, 3, -3, -3), 2.5, 2.5)
         p.setOpacity(1.0)
 
-    def _paint_hang(self, p, strip, ball):
+    def _paint_hang(self, p, strip, tip):
         a = max(0.0, min(1.0, self.peek))
         if a <= 0.03:
             return
-        mode = self._top_mode()
         x0 = strip.center().x()
         y0 = float(strip.top()) + 1.0
-        x1 = ball.center().x()
-        y1 = float(ball.top() + 10)
+        x1 = tip.x()
+        y1 = tip.y()
         if y1 <= y0 + 2:
             return
         grad = QLinearGradient(QPointF(x0, y0), QPointF(x1, y1))
@@ -837,6 +880,8 @@ class FloatingBall(QWidget):
         w = float(self.width())
         h = float(self.height())
         avail = max(6.0, min(c.x(), w - c.x(), c.y(), h - c.y()) - 1.0)
+        if self.side == "t" and self._top_mode() == "hang":
+            avail = 34.0
         for col, rr in (
             (QColor(0, 229, 255), 0.95),
             (QColor(168, 85, 247), 0.82),
@@ -869,12 +914,18 @@ class FloatingBall(QWidget):
         f = QFont("Segoe UI")
         f.setPixelSize(24)
         f.setBold(True)
-        p.setFont(f)
-        box = QRectF(rect)
-        p.setPen(QColor(12, 16, 52, 120))
-        p.drawText(box.adjusted(1.2, 1.8, 1.2, 1.8), Qt.AlignCenter, "Pd")
-        p.setPen(QColor(255, 255, 255, 248))
-        p.drawText(box, Qt.AlignCenter, "Pd")
+        tp = QPainterPath()
+        tp.addText(0.0, 0.0, f, "Pd")
+        tb = tp.boundingRect()
+        ctr = QRectF(rect).center()
+        tp.translate(ctr.x() - tb.center().x(), ctr.y() - tb.center().y())
+        sh = QPainterPath(tp)
+        sh.translate(1.2, 1.8)
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(12, 16, 52, 120))
+        p.drawPath(sh)
+        p.setBrush(QColor(255, 255, 255, 248))
+        p.drawPath(tp)
         p.setOpacity(1.0)
 
     def closeEvent(self, e):
