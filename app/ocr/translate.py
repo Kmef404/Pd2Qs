@@ -3,11 +3,54 @@ from pathlib import Path
 
 LANGS = [
     ("中文", "zh"),
+    ("繁体中文", "zht"),
     ("英语", "en"),
+    ("日语", "ja"),
+    ("韩语", "ko"),
+    ("法语", "fr"),
+    ("德语", "de"),
+    ("西班牙语", "es"),
+    ("葡萄牙语", "pt"),
+    ("俄语", "ru"),
+    ("意大利语", "it"),
+    ("阿拉伯语", "ar"),
+    ("泰语", "th"),
+    ("越南语", "vi"),
+    ("印尼语", "id"),
+    ("荷兰语", "nl"),
+    ("波兰语", "pl"),
+    ("土耳其语", "tr"),
+    ("印地语", "hi"),
+    ("乌克兰语", "uk"),
 ]
 
-NLLB_LANG = {"zh": "zho_Hans", "en": "eng_Latn"}
+LANG_NAME = dict((c, n) for n, c in LANGS)
+
+NLLB_LANG = {
+    "zh": "zho_Hans",
+    "zht": "zho_Hant",
+    "en": "eng_Latn",
+    "ja": "jpn_Jpan",
+    "ko": "kor_Hang",
+    "fr": "fra_Latn",
+    "de": "deu_Latn",
+    "es": "spa_Latn",
+    "pt": "por_Latn",
+    "ru": "rus_Cyrl",
+    "it": "ita_Latn",
+    "ar": "arb_Arab",
+    "th": "tha_Thai",
+    "vi": "vie_Latn",
+    "id": "ind_Latn",
+    "nl": "nld_Latn",
+    "pl": "pol_Latn",
+    "tr": "tur_Latn",
+    "hi": "hin_Deva",
+    "uk": "ukr_Cyrl",
+}
+
 OPUS_KEY = {"zh": "en-zh", "en": "zh-en"}
+PAIR_ONLY = set(OPUS_KEY)
 
 _LOADED = {}
 
@@ -45,7 +88,16 @@ def _opus_dir(key):
 
 
 def has_model(to="zh"):
-    return _nllb_dir() is not None or _opus_dir(OPUS_KEY.get(to, "en-zh")) is not None
+    n = _nllb_dir()
+    if n is not None:
+        return True
+    if to in PAIR_ONLY:
+        return _opus_dir(OPUS_KEY.get(to, "en-zh")) is not None
+    return False
+
+
+def all_langs():
+    return list(LANGS)
 
 
 def _engine(kind, d):
@@ -67,14 +119,48 @@ def _engine(kind, d):
 def _detect(text):
     cjk = 0
     latin = 0
+    kana = 0
+    hangul = 0
+    cyr = 0
+    arab = 0
+    thai = 0
+    deva = 0
     for ch in text:
-        if "\u4e00" <= ch <= "\u9fff":
+        o = ord(ch)
+        if 0x3040 <= o <= 0x30FF:
+            kana += 1
+        elif 0xAC00 <= o <= 0xD7AF or 0x1100 <= o <= 0x11FF:
+            hangul += 1
+        elif 0x0400 <= o <= 0x04FF:
+            cyr += 1
+        elif 0x0600 <= o <= 0x06FF or 0x0750 <= o <= 0x077F:
+            arab += 1
+        elif 0x0E00 <= o <= 0x0E7F:
+            thai += 1
+        elif 0x0900 <= o <= 0x097F:
+            deva += 1
+        elif 0x4E00 <= o <= 0x9FFF or 0x3400 <= o <= 0x4DBF:
             cjk += 1
         elif ch.isascii() and ch.isalpha():
             latin += 1
-    if cjk == 0 and latin == 0:
+    counts = [
+        ("ja", kana),
+        ("ko", hangul),
+        ("ru", cyr),
+        ("ar", arab),
+        ("th", thai),
+        ("hi", deva),
+        ("zh", cjk),
+        ("en", latin),
+    ]
+    counts.sort(key=lambda x: -x[1])
+    if counts[0][1] == 0:
         return None
-    return "zh" if cjk * 2 >= latin else "en"
+    if counts[0][0] == "ja" and counts[0][1] >= 2:
+        return "ja"
+    if counts[0][0] == "zh":
+        return "zh"
+    return counts[0][0]
 
 
 def _split(line, limit=180):
@@ -120,7 +206,7 @@ def _run_opus(sp, tr, sents):
     return out
 
 
-def translate(text, to="zh", **_):
+def translate(text, to="zh", src=None, **_):
     text = (text or "").strip()
     if not text:
         return ""
@@ -128,9 +214,11 @@ def translate(text, to="zh", **_):
     od = None if nd else _opus_dir(OPUS_KEY.get(to) or "en-zh")
     if nd is None and od is None:
         raise TranslateError("找不到离线翻译模型，请把 models 文件夹放到软件同目录")
-    src_lang = _detect(text)
-    if nd is not None and src_lang == to:
+    src_lang = src or _detect(text) or "en"
+    if src_lang == to or (src_lang == "zh" and to == "zht"):
         return text
+    if nd is None and to not in PAIR_ONLY:
+        raise TranslateError("当前模型只支持中文与英语互译")
     lines = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -140,10 +228,10 @@ def translate(text, to="zh", **_):
         sents = _split(line)
         try:
             if nd is not None:
-                src = NLLB_LANG.get(src_lang or "en", "eng_Latn")
-                tgt = NLLB_LANG.get(to, "zho_Hans")
+                s = NLLB_LANG.get(src_lang, "eng_Latn")
+                t = NLLB_LANG.get(to, "zho_Hans")
                 sp, tr = _engine("nllb", nd)
-                seg = _run_nllb(sp, tr, sents, src, tgt)
+                seg = _run_nllb(sp, tr, sents, s, t)
             else:
                 sp, tr = _engine("opus-" + OPUS_KEY.get(to, "en-zh"), od)
                 seg = _run_opus(sp, tr, sents)
@@ -151,5 +239,16 @@ def translate(text, to="zh", **_):
             raise
         except Exception as e:
             raise TranslateError("离线翻译失败：%s" % e)
-        lines.append("".join(seg) if to == "zh" else " ".join(x for x in seg if x).strip())
+        lines.append("".join(seg) if to in ("zh", "zht") else " ".join(x for x in seg if x).strip())
     return "\n".join(lines).strip()
+
+
+def translate_lines(lines, to="zh", src=None):
+    out = []
+    for line in lines:
+        t = (line or "").strip()
+        if not t:
+            out.append("")
+            continue
+        out.append(translate(t, to, src=src))
+    return out

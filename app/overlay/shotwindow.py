@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QPushButton,
     QTextEdit,
+    QToolButton,
     QVBoxLayout,
     QWidget,
 )
@@ -29,8 +30,11 @@ from ..capture import win32util
 from ..capture.screen import capture_all, crop_logical, virtual_rect
 from ..capture.stitch import append_frame, frame_feature
 from ..config import CFG
+from ..retype import engine as retype_engine
 from ..ui.toolbar import ShotBar
 from .items import new_item, paint_items, text_boxes_in_image
+from .retype import RetypePanel
+from .textlayer import LangBar, ResultBox, SelBar, TextLayer, place_near
 
 EDGE = 7
 HANDLE_CURSORS = {
@@ -43,6 +47,184 @@ HANDLE_CURSORS = {
     "tr": Qt.SizeBDiagCursor,
     "bl": Qt.SizeBDiagCursor,
 }
+
+
+NOTE_QSS = """
+QFrame#NoteBar {
+    background: rgba(26,26,31,248);
+    border: 1px solid rgba(255,255,255,34);
+    border-radius: 9px;
+}
+QFrame#NoteBar QLabel {
+    color: rgba(212,212,220,225);
+    font-family: "Microsoft YaHei UI";
+    font-size: 11px;
+}
+QLineEdit#NoteEdit {
+    background: rgba(14,14,18,242);
+    border: 1px solid rgba(45,108,255,190);
+    border-radius: 5px;
+    color: #f2f2f7;
+    padding: 3px 7px;
+    font-family: "Microsoft YaHei UI";
+    font-size: 12px;
+    selection-background-color: rgba(45,108,255,185);
+}
+QToolButton#NoteMini {
+    background: rgba(255,255,255,20);
+    border: none;
+    border-radius: 9px;
+    color: #e8e8ee;
+    font-family: "Microsoft YaHei UI";
+    font-size: 12px;
+}
+QToolButton#NoteMini:hover { background: rgba(255,255,255,46); }
+"""
+
+NOTE_PALETTE = [
+    "#FF3B30",
+    "#FF9500",
+    "#FFCC00",
+    "#34C759",
+    "#00C7BE",
+    "#2D6CFF",
+    "#AF52DE",
+    "#FFFFFF",
+    "#1C1C1E",
+]
+
+
+class _Swatch(QToolButton):
+    def __init__(self, color, parent=None):
+        super().__init__(parent)
+        self.color = color
+        self.setFixedSize(QSize(18, 18))
+        self.setCursor(Qt.PointingHandCursor)
+        self.setFocusPolicy(Qt.NoFocus)
+        self._sel = False
+        self._apply()
+
+    def _apply(self):
+        edge = "2px solid #ffffff" if self._sel else "1px solid rgba(255,255,255,70)"
+        self.setStyleSheet(
+            "QToolButton{background:%s;border:%s;border-radius:9px;}" % (self.color, edge)
+        )
+
+    def set_selected(self, on):
+        self._sel = bool(on)
+        self._apply()
+
+
+class NoteBar(QFrame):
+    commitRequested = Signal()
+    cancelRequested = Signal()
+    noteColorPicked = Signal(str)
+    numberColorPicked = Signal(str)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("NoteBar")
+        self.setStyleSheet(NOTE_QSS)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(9, 8, 9, 8)
+        lay.setSpacing(6)
+
+        top = QHBoxLayout()
+        top.setSpacing(6)
+        self.edit = QLineEdit(self)
+        self.edit.setObjectName("NoteEdit")
+        self.edit.setPlaceholderText("序号备注，回车确认")
+        self.edit.setMaxLength(40)
+        top.addWidget(self.edit, 1)
+        self.btn_x = QToolButton(self)
+        self.btn_x.setObjectName("NoteMini")
+        self.btn_x.setText("×")
+        self.btn_x.setFixedSize(QSize(20, 20))
+        self.btn_x.setCursor(Qt.PointingHandCursor)
+        self.btn_x.setFocusPolicy(Qt.NoFocus)
+        top.addWidget(self.btn_x)
+        lay.addLayout(top)
+
+        self.note_sw, self.note_more = self._row(lay, "文字")
+        self.num_sw, self.num_more = self._row(lay, "序号")
+
+        self.edit.returnPressed.connect(self.commitRequested)
+        self.btn_x.clicked.connect(self.cancelRequested)
+        for s in self.note_sw:
+            s.clicked.connect(lambda _=False, c=s.color: self._pick_note(c))
+        for s in self.num_sw:
+            s.clicked.connect(lambda _=False, c=s.color: self._pick_num(c))
+        self.note_more.clicked.connect(self._more_note)
+        self.num_more.clicked.connect(self._more_num)
+
+    def _row(self, lay, title):
+        row = QHBoxLayout()
+        row.setSpacing(4)
+        lb = QLabel(title, self)
+        lb.setFixedWidth(26)
+        row.addWidget(lb)
+        out = []
+        for c in NOTE_PALETTE:
+            s = _Swatch(c, self)
+            out.append(s)
+            row.addWidget(s)
+        row.addStretch(1)
+        more = QToolButton(self)
+        more.setObjectName("NoteMini")
+        more.setText("＋")
+        more.setFixedSize(QSize(20, 20))
+        more.setCursor(Qt.PointingHandCursor)
+        more.setFocusPolicy(Qt.NoFocus)
+        more.setToolTip("自定义颜色")
+        row.addWidget(more)
+        lay.addLayout(row)
+        return out, more
+
+    def _pick_note(self, color):
+        self.set_note_color(color, emit=True)
+
+    def _pick_num(self, color):
+        self.set_number_color(color, emit=True)
+
+    def _more_note(self):
+        from PySide6.QtWidgets import QColorDialog
+
+        c = QColorDialog.getColor(QColor(self._note_color), self, "备注文字颜色")
+        if c.isValid():
+            self.set_note_color(c.name().upper(), emit=True)
+
+    def _more_num(self):
+        from PySide6.QtWidgets import QColorDialog
+
+        c = QColorDialog.getColor(QColor(self._num_color), self, "序号颜色")
+        if c.isValid():
+            self.set_number_color(c.name().upper(), emit=True)
+
+    def set_note_color(self, color, emit=False):
+        self._note_color = (color or "#FF3B30").upper()
+        for s in self.note_sw:
+            s.set_selected(s.color.upper() == self._note_color)
+        if emit:
+            self.noteColorPicked.emit(self._note_color)
+
+    def set_number_color(self, color, emit=False):
+        self._num_color = (color or "#FF3B30").upper()
+        for s in self.num_sw:
+            s.set_selected(s.color.upper() == self._num_color)
+        if emit:
+            self.numberColorPicked.emit(self._num_color)
+
+    def set_note(self, text):
+        self.edit.setText(text or "")
+
+    def note(self):
+        return self.edit.text()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Escape:
+            self.cancelRequested.emit()
+            return
+        super().keyPressEvent(e)
 
 
 class ShotOverlay(QWidget):
@@ -88,6 +270,9 @@ class ShotOverlay(QWidget):
         self.mode_drag = None
         self.draw_item = None
         self.number_btn_under = None
+        self.note_edit = None
+        self.note_item = None
+        self._note_orig = None
         self._undo_snapshot = None
         self.color = CFG.get("color") or "#FF3B30"
         self.stroke = int(CFG.get("line_width") or 3)
@@ -105,6 +290,27 @@ class ShotOverlay(QWidget):
         self.text_blocks = []
         self.text_hover = -1
         self.text_panel = None
+        self.text_layer = None
+        self.sel_bar = None
+        self.lang_bar = None
+        self.result_box = None
+        self.text_src = ""
+        self._trans_payload = ""
+        self._trans_inplace = False
+        self.sel_locked = False
+        self.retype_on = False
+        self.retype_blocks = []
+        self.retype_hover = -1
+        self.retype_sel = -1
+        self.retype_panel = None
+        self.retype_drag = None
+        self.retype_start = None
+        self.retype_lasso = []
+        self.retype_preview = None
+        self.retype_region = None
+        self.retype_ink = None
+        self.retype_src = None
+        self.retype_picking = False
         self.long_timer = QTimer(self)
         self.long_timer.setSingleShot(False)
         self.long_timer.timeout.connect(self._long_tick)
@@ -128,7 +334,13 @@ class ShotOverlay(QWidget):
                 self._long_finish()
             return
         if key == Qt.Key_Escape:
-            if self.text_blocks:
+            if self.note_edit is not None and self.note_edit.isVisible():
+                self._close_number_note()
+                return
+            if self.retype_on:
+                self._exit_retype_mode()
+                return
+            if self.text_layer is not None and self.text_layer.isVisible():
                 self._exit_text_mode()
                 return
             self.cancel()
@@ -170,17 +382,20 @@ class ShotOverlay(QWidget):
         if self.long_active:
             return
 
-        if self.text_blocks:
+        if self.note_edit is not None and self.note_edit.isVisible():
+            if not self.note_edit.geometry().contains(pos):
+                self._commit_number_note()
+                return
+
+        if self.retype_on:
+            self._retype_press(e)
+            return
+
+        if self.text_layer is not None and self.text_layer.isVisible():
             self._mouse = pos
             if e.button() == Qt.RightButton:
                 self._exit_text_mode()
                 return
-            if e.button() == Qt.LeftButton:
-                i = self._block_at(pos)
-                if i >= 0:
-                    self.text_blocks[i]["sel"] = not self.text_blocks[i]["sel"]
-                    self._fill_text_source()
-                self.update()
             return
 
         if e.button() == Qt.RightButton:
@@ -191,6 +406,7 @@ class ShotOverlay(QWidget):
                 self.redo = []
                 self.base_img = None
                 self.hover_rect = None
+                self.sel_locked = False
                 self._hide_bar()
                 self.update()
             else:
@@ -209,7 +425,19 @@ class ShotOverlay(QWidget):
             self.update()
             return
 
+        if self.sel_locked:
+            if self._open_note_at(pos):
+                return
+            if not self.sel.contains(pos):
+                return
+            if self.tool == "move":
+                return
+            self._begin_draw(pos)
+            return
+
         edge = self._hit_edge(pos)
+        if self._open_note_at(pos):
+            return
         if self.tool == "move":
             if edge:
                 self.mode_drag = "resize"
@@ -242,27 +470,17 @@ class ShotOverlay(QWidget):
         if self.long_active:
             self.setCursor(Qt.ArrowCursor)
             return
-        if self.text_blocks:
+        if self.retype_on:
+            self._retype_move(e)
+            return
+        if self.text_layer is not None and self.text_layer.isVisible():
             self._mouse = pos
-            i = self._block_at(pos)
-            if i != self.text_hover:
-                self.text_hover = i
-                self.update()
-            self.setCursor(Qt.PointingHandCursor if i >= 0 else Qt.IBeamCursor)
             return
         if self.mode_drag is None:
             if self.sel.isNull() or self.sel.width() < 2:
                 self._update_hover(pos)
             else:
-                edge = self._hit_edge(pos) if self.tool == "move" else None
-                if edge:
-                    self.setCursor(HANDLE_CURSORS.get(edge, Qt.ArrowCursor))
-                elif self.tool == "move" and self.sel.contains(pos):
-                    self.setCursor(Qt.SizeAllCursor)
-                elif self.tool == "move":
-                    self.setCursor(Qt.CrossCursor)
-                else:
-                    self.setCursor(Qt.CrossCursor)
+                self.setCursor(Qt.CrossCursor)
             self._mouse = pos
             if self.sel.isNull() or self.sel.width() < 2:
                 self.update()
@@ -312,6 +530,9 @@ class ShotOverlay(QWidget):
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.LeftButton:
             return
+        if self.retype_on:
+            self._retype_release(e)
+            return
         pos = e.position().toPoint()
         if self.mode_drag == "select":
             if self._press_snap is not None:
@@ -350,6 +571,7 @@ class ShotOverlay(QWidget):
             self._long_begin()
             return
         self._snapshot_sel()
+        self.sel_locked = True
         self._ensure_bar()
         self.update()
         if self.mode == "ocr":
@@ -602,7 +824,14 @@ class ShotOverlay(QWidget):
         if not self.bar or self.sel.isNull():
             return
         self.bar.adjustSize()
-        bw, bh = self.bar.width(), self.bar.height()
+        hint = self.bar.sizeHint()
+        bw = max(1, self.bar.width(), hint.width())
+        bh = max(1, self.bar.height(), hint.height())
+        if bw > self.width() - 8:
+            bw = self.width() - 8
+        if bh > self.height() - 8:
+            bh = self.height() - 8
+        self.bar.resize(int(bw), int(bh))
         x = self.sel.left()
         y = self.sel.bottom() + 10
         if y + bh > self.height() - 4:
@@ -610,10 +839,14 @@ class ShotOverlay(QWidget):
         if y < 4:
             y = min(self.sel.top() + 10, self.height() - bh - 4)
         x = max(4, min(x, self.width() - bw - 4))
-        self.bar.move(x, y)
+        self.bar.move(int(x), int(y))
         self.bar.raise_()
+        if self.retype_panel is not None and self.retype_panel.isVisible():
+            self._layout_retype_panel()
 
     def _on_tool(self, tool):
+        if self.retype_on:
+            self._exit_retype_mode()
         self.tool = tool
         self.setCursor(Qt.CrossCursor if tool != "move" else Qt.CrossCursor)
         self.update()
@@ -641,6 +874,8 @@ class ShotOverlay(QWidget):
             self.do_collage()
         elif action == "ocr":
             self.do_ocr()
+        elif action == "retype":
+            self.do_retype()
         elif action == "translate":
             self.do_translate()
         elif action == "watermark":
@@ -662,8 +897,8 @@ class ShotOverlay(QWidget):
         it["text"] = text
         it["size"] = max(13, self.font_size - 4)
         it["extra"]["rect"] = _QRectF(0, 0, self.sel.width(), self.sel.height())
-        self.items.append(it)
         self._push_undo()
+        self.items.append(it)
         self.update()
 
     def _grab_for_ocr(self):
@@ -673,15 +908,35 @@ class ShotOverlay(QWidget):
         return img
 
     def do_ocr(self):
-        self._enter_text_mode(False)
+        self._enter_text_mode()
 
     def do_translate(self):
-        if self.text_blocks:
-            self._translate_selection()
+        if self.sel.isNull() or self.sel.width() < 2:
             return
-        self._enter_text_mode(True)
+        if self.text_layer is not None and self.text_layer.isVisible():
+            return
+        self._open_lang_bar("", inplace=True)
 
-    def _enter_text_mode(self, run_translate=False):
+    def _rows_from_blocks(self, blocks):
+        dpr = self.sel_dpr or 1.0
+        rows = []
+        for item in blocks:
+            if len(item) == 3:
+                box, text, score = item
+            else:
+                box, text = item[0], item[1]
+            bx, by, bw, bh = box
+            r = QRect(
+                int(round(bx / dpr)) + self.sel.left(),
+                int(round(by / dpr)) + self.sel.top(),
+                max(4, int(round(bw / dpr))),
+                max(4, int(round(bh / dpr))),
+            )
+            rows.append((r, text))
+        rows.sort(key=lambda x: (int(x[0].top() / 10), x[0].left()))
+        return rows
+
+    def _enter_text_mode(self):
         from ..ocr.engine import OcrEngine
 
         if self.long_active:
@@ -713,97 +968,259 @@ class ShotOverlay(QWidget):
         if not blocks:
             self.notify.emit("这一块没有识别到文字")
             return
-        dpr = self.sel_dpr or 1.0
-        out = []
-        for (bx, by, bw, bh), text, score in blocks:
-            out.append(
-                {
-                    "rect": QRect(
-                        int(round(bx / dpr)) + self.sel.left(),
-                        int(round(by / dpr)) + self.sel.top(),
-                        max(4, int(round(bw / dpr))),
-                        max(4, int(round(bh / dpr))),
-                    ),
-                    "text": text,
-                    "score": score,
-                    "sel": False,
-                }
-            )
-        self.text_blocks = out
-        self.text_hover = -1
-        self._ensure_text_panel()
-        self._fill_text_source()
+        rows = self._rows_from_blocks(blocks)
+        text = "\n".join(t for _, t in rows if (t or "").strip())
+        self.text_blocks = rows
+        self.text_src = text
+        self._ensure_text_layer()
+        self.text_layer.set_text(text)
         self.setCursor(Qt.IBeamCursor)
         self._update_bar_pos()
         self.update()
-        if run_translate:
-            QTimer.singleShot(40, self._translate_selection)
 
-    def _ensure_text_panel(self):
-        if self.text_panel is None:
-            self.text_panel = TextPanel(self)
-            self.text_panel.translateRequested.connect(self._translate_selection)
-            self.text_panel.closeRequested.connect(self._exit_text_mode)
-            self.text_panel.selectAllRequested.connect(self._select_all_blocks)
-            self.text_panel.clearRequested.connect(self._clear_block_sel)
-            self.text_panel.langChanged.connect(self._on_lang_changed)
-        self.text_panel.set_lang(CFG.get("translate_to") or "zh")
-        self.text_panel.show()
-        self.text_panel.raise_()
-        self._layout_text_panel()
+    def _ensure_text_layer(self):
+        if self.text_layer is None:
+            self.text_layer = TextLayer(self)
+            self.text_layer.selectionChanged.connect(self._on_text_sel)
+            self.text_layer.copyRequested.connect(self._on_text_copy)
+            self.text_layer.translateRequested.connect(
+                lambda t: self._open_lang_bar(t, inplace=False)
+            )
+            self.text_layer.closeRequested.connect(self._exit_text_mode)
+        self.text_layer.show()
+        self.text_layer.raise_()
+        self._layout_text_layer()
 
-    def _layout_text_panel(self):
-        p = self.text_panel
+    def _layout_text_layer(self):
+        p = self.text_layer
         if p is None:
             return
-        w = 372
-        h = p.pref_height(w)
-        x = self.sel.right() + 14
-        if x + w > self.width() - 10:
-            x = self.sel.left() - w - 14
-        if x < 10:
-            x = min(self.width() - w - 10, self.sel.left() + 14)
-        if x < 10:
-            x = 10
-        y = max(10, min(self.sel.top(), self.height() - h - 10))
-        p.setGeometry(x, int(y), w, h)
+        w = max(320, min(self.sel.width() - 12, 760))
+        h = max(190, min(self.sel.height() - 12, 540))
+        x = self.sel.left() + max(4, (self.sel.width() - w) // 2)
+        y = self.sel.top() + max(4, (self.sel.height() - h) // 2)
+        x = int(max(6, min(x, self.width() - w - 6)))
+        y = int(max(6, min(y, self.height() - h - 6)))
+        p.setGeometry(x, y, int(w), int(h))
 
-    def _block_at(self, pos):
-        for i, b in enumerate(self.text_blocks):
-            if b["rect"].contains(pos):
-                return i
-        return -1
+    def _on_text_sel(self, has):
+        if not has:
+            if self.sel_bar is not None:
+                self.sel_bar.hide()
+            return
+        text = self.text_layer.selected() if self.text_layer else ""
+        if not (text or "").strip():
+            if self.sel_bar is not None:
+                self.sel_bar.hide()
+            return
+        if self.sel_bar is None:
+            self.sel_bar = SelBar(self)
+            self.sel_bar.copyClicked.connect(
+                lambda t: self.notify.emit("已复制 %d 个字符" % len(t or ""))
+            )
+            self.sel_bar.translateClicked.connect(
+                lambda t: self._open_lang_bar(t, inplace=False)
+            )
+        self.sel_bar.set_payload(text)
+        self.sel_bar.adjustSize()
+        anchor = self.text_layer.selection_rect()
+        place_near(self.sel_bar, anchor, self, self.sel_bar.sizeHint(), prefer="below")
+        self.sel_bar.show()
+        self.sel_bar.raise_()
 
-    def _selected_text(self):
-        arr = [b for b in self.text_blocks if b["sel"]]
-        if not arr:
-            arr = list(self.text_blocks)
-        elif len(arr) > 1:
-            arr = sorted(arr, key=lambda b: (b["rect"].top() // 10, b["rect"].left()))
-        return "\n".join(b["text"] for b in arr)
+    def _on_text_copy(self, text):
+        self.notify.emit("已复制 %d 个字符" % len(text or ""))
 
-    def _fill_text_source(self):
-        p = self.text_panel
+    def _open_lang_bar(self, payload, inplace=False):
+        if self.lang_bar is None:
+            self.lang_bar = LangBar(self)
+            self.lang_bar.go.connect(self._run_translate)
+            self.lang_bar.closed.connect(self._close_lang_bar)
+        self._trans_payload = payload or ""
+        self._trans_inplace = bool(inplace)
+        self.lang_bar.set_src("")
+        self.lang_bar.set_dst(CFG.get("translate_to") or "zh")
+        self.lang_bar.set_busy(False)
+        self.lang_bar.show()
+        self.lang_bar.raise_()
+        self._layout_lang_bar()
+
+    def _close_lang_bar(self):
+        if self.lang_bar is not None:
+            self.lang_bar.hide()
+
+    def _layout_lang_bar(self):
+        p = self.lang_bar
         if p is None:
             return
-        picked = [b for b in self.text_blocks if b["sel"]]
-        src = "\n".join(b["text"] for b in picked) if picked else "\n".join(
-            b["text"] for b in self.text_blocks
-        )
-        p.set_source(src)
-        p.set_count(len(picked), len(self.text_blocks))
+        w = 424
+        h = 44
+        x = self.sel.left()
+        y = self.sel.bottom() + 14
+        if self.sel_bar is not None and self.sel_bar.isVisible():
+            g = self.sel_bar.geometry()
+            x = g.left()
+            y = g.bottom() + 8
+        elif self.bar is not None and self.bar.isVisible():
+            g = self.bar.geometry()
+            x = g.left()
+            y = g.top() - h - 8
+        x = int(max(6, min(x, self.width() - w - 6)))
+        y = int(max(6, min(y, self.height() - h - 6)))
+        p.setGeometry(x, y, w, h)
 
-    def _select_all_blocks(self):
-        for b in self.text_blocks:
-            b["sel"] = True
-        self._fill_text_source()
+    def _run_translate(self, src, dst):
+        from ..ocr.translate import has_model, translate
+
+        if not has_model(dst):
+            self._close_lang_bar()
+            QMessageBox.warning(
+                None,
+                "无法翻译",
+                "没找到离线翻译模型。\n把 models 文件夹放到软件同目录（与 exe 同级）后重试。",
+            )
+            return
+        if self._trans_inplace:
+            self._translate_inplace(src, dst)
+            return
+        text = (self._trans_payload or "").strip()
+        if not text:
+            self._close_lang_bar()
+            return
+        if self.lang_bar is not None:
+            self.lang_bar.set_busy(True)
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        out = ""
+        try:
+            out = translate(text, dst, src=src or None)
+        except Exception as e:
+            out = "翻译失败：%s" % e
+        finally:
+            QApplication.restoreOverrideCursor()
+        if self.lang_bar is not None:
+            self.lang_bar.set_busy(False)
+        self._show_result(out)
         self.update()
 
-    def _clear_block_sel(self):
-        for b in self.text_blocks:
-            b["sel"] = False
-        self._fill_text_source()
+    def _show_result(self, text):
+        if self.result_box is None:
+            self.result_box = ResultBox(self)
+            self.result_box.closeRequested.connect(lambda: self.result_box.hide())
+        self.result_box.set_text(text, "译文")
+        self._layout_result_box()
+        self.result_box.show()
+        self.result_box.raise_()
+
+    def _layout_result_box(self):
+        p = self.result_box
+        if p is None:
+            return
+        w = 424
+        h = 300
+        x = self.sel.left()
+        y = self.sel.bottom() + 14
+        if self.lang_bar is not None and self.lang_bar.isVisible():
+            g = self.lang_bar.geometry()
+            x = g.left()
+            y = g.bottom() + 8
+        x = int(max(6, min(x, self.width() - w - 6)))
+        y = int(max(6, min(y, self.height() - h - 6)))
+        p.setGeometry(x, y, w, h)
+
+    def _translate_inplace(self, src, dst):
+        from ..ocr.engine import OcrEngine
+        from ..ocr.translate import translate
+
+        img = self.render()
+        if img is None or img.isNull():
+            self._close_lang_bar()
+            return
+        if self.lang_bar is not None:
+            self.lang_bar.set_busy(True)
+            self.lang_bar.repaint()
+        QApplication.processEvents()
+        blocks = []
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            blocks = OcrEngine.recognize_blocks(img)
+        except Exception as e:
+            self.notify.emit("识别失败：%s" % e)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if not blocks:
+            if self.lang_bar is not None:
+                self.lang_bar.set_busy(False)
+            self._close_lang_bar()
+            self.notify.emit("这一块没有识别到文字")
+            return
+        rows = self._rows_from_blocks(blocks)
+        src_img = self._retype_source()
+        if src_img is None:
+            if self.lang_bar is not None:
+                self.lang_bar.set_busy(False)
+            self._close_lang_bar()
+            return
+        dpr = self.sel_dpr or 1.0
+        done = 0
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        QApplication.processEvents()
+        try:
+            for r, text in rows:
+                t = (text or "").strip()
+                if not t:
+                    continue
+                try:
+                    new = translate(t, dst, src=src or None)
+                except Exception:
+                    continue
+                if not new or new == t:
+                    continue
+                pr = self._retype_to_phys(r)
+                try:
+                    lb = retype_engine.line_box(src_img, pr)
+                except Exception:
+                    lb = pr
+                if lb[2] - lb[0] < 4 or lb[3] - lb[1] < 4:
+                    lb = pr
+                er = (max(0, lb[0] - 3), max(0, lb[1] - 3),
+                      min(src_img.shape[1], lb[2] + 3), min(src_img.shape[0], lb[3] + 3))
+                style = retype_engine.analyze_region(src_img, er) or {}
+                style.setdefault("align", "left")
+                try:
+                    patch, win = retype_engine.make_patch(
+                        src_img, er, "rect", None, new, style, style.get("ink_box"), True
+                    )
+                except Exception:
+                    continue
+                if patch is None or win is None:
+                    continue
+                q = retype_engine.rgb_qimg(patch)
+                lr = QRect(
+                    int(round(win[0] / dpr)),
+                    int(round(win[1] / dpr)),
+                    max(1, int(round((win[2] - win[0]) / dpr))),
+                    max(1, int(round((win[3] - win[1]) / dpr))),
+                )
+                if done == 0:
+                    self._push_undo()
+                it = new_item("retype", self.color, self.stroke)
+                it["extra"]["rect"] = QRectF(lr)
+                it["extra"]["patch"] = q.copy()
+                it["extra"]["text"] = new
+                self.items.append(it)
+                done += 1
+        finally:
+            QApplication.restoreOverrideCursor()
+        self.retype_src = None
+        if self.lang_bar is not None:
+            self.lang_bar.set_busy(False)
+        self._close_lang_bar()
         self.update()
+        if done:
+            self.notify.emit("已在原位替换 %d 处文字" % done)
+        else:
+            self.notify.emit("没有可替换的文字")
 
     def _on_lang_changed(self, to):
         CFG["translate_to"] = to
@@ -812,60 +1229,436 @@ class ShotOverlay(QWidget):
         except Exception:
             pass
 
-    def _translate_selection(self):
-        from ..ocr.translate import _detect, has_model, translate
-
-        if self.text_panel is None or not self.text_blocks:
-            return
-        src = self._selected_text().strip()
-        if not src:
-            return
-        to = self.text_panel.lang()
-        if _detect(src) == to:
-            other = "en" if to == "zh" else "zh"
-            if has_model(other):
-                to = other
-                self.text_panel.set_lang(other)
-        if not has_model(to):
-            self.text_panel.set_result(
-                "没找到离线翻译模型。\n把 models 文件夹放到软件同目录（与 exe 同级）后重试。"
-            )
-            return
-        self.text_panel.set_busy(True)
-        QApplication.processEvents()
-        dst = ""
-        try:
-            dst = translate(src, to)
-        except Exception as e:
-            dst = "翻译失败：%s" % e
-        self.text_panel.set_busy(False)
-        self.text_panel.set_source(src)
-        self.text_panel.set_result(dst)
-        self._update_bar_pos()
-
     def _exit_text_mode(self):
         self.text_blocks = []
         self.text_hover = -1
-        if self.text_panel is not None:
-            self.text_panel.hide()
+        self.text_src = ""
+        if self.text_layer is not None:
+            self.text_layer.hide()
+        if self.sel_bar is not None:
+            self.sel_bar.hide()
+        if self.lang_bar is not None:
+            self.lang_bar.hide()
+        if self.result_box is not None:
+            self.result_box.hide()
         self.setCursor(Qt.CrossCursor)
         self.update()
 
-    def _paint_text_blocks(self, p):
-        p.save()
+    def _block_at(self, pos):
         for i, b in enumerate(self.text_blocks):
-            r = b["rect"].adjusted(-2, -1, 2, 1)
-            if b["sel"]:
-                p.setPen(QPen(QColor(45, 108, 255), 2))
-                p.setBrush(QColor(45, 108, 255, 105))
-            elif i == self.text_hover:
-                p.setPen(QPen(QColor(255, 205, 80), 2))
-                p.setBrush(QColor(255, 205, 80, 85))
+            if b[0].contains(pos):
+                return i
+        return -1
+
+    def _selected_text(self):
+        return self.text_src
+
+    def _on_lang_changed(self, to):
+        CFG["translate_to"] = to
+        try:
+            CFG.save()
+        except Exception:
+            pass
+
+    def do_retype(self):
+        if self.sel.isNull() or self.sel.width() < 4 or self.sel.height() < 4:
+            self._toast("请先框选要改字的区域", QPoint(self.width() // 2, 60))
+            return
+        self._enter_retype_mode()
+
+    def _retype_source(self):
+        if self.retype_src is None:
+            g = self.sel.translated(self.vrect.topLeft())
+            img = crop_logical(self.shots, g, self.sel_dpr)
+            if img.isNull():
+                return None
+            patches = [it for it in self.items if it.get("kind") == "retype"]
+            if patches:
+                dpr = self.sel_dpr or 1.0
+                canvas = img.convertToFormat(QImage.Format_RGB888)
+                p = QPainter(canvas)
+                p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                for it in patches:
+                    r = it.get("extra", {}).get("rect")
+                    n = it.get("extra", {}).get("patch")
+                    if r is None or n is None:
+                        continue
+                    p.drawImage(
+                        QRectF(r.x() * dpr, r.y() * dpr, r.width() * dpr, r.height() * dpr), n
+                    )
+                p.end()
+                img = canvas
+            self.retype_src = retype_engine.qimg_rgb(img)
+        return self.retype_src
+
+    def _enter_retype_mode(self):
+        if self.long_active:
+            return
+        if self.sel.isNull() or self.sel.width() < 4 or self.sel.height() < 4:
+            return
+        if self.text_layer is not None and self.text_layer.isVisible():
+            self._exit_text_mode()
+        self.retype_on = True
+        self.retype_drag = None
+        self.retype_start = None
+        self.retype_lasso = []
+        self.retype_preview = None
+        self.retype_region = None
+        self.retype_ink = None
+        self.retype_sel = -1
+        self.retype_hover = -1
+        self.retype_blocks = []
+        self.retype_src = None
+        self._ensure_retype_panel()
+        self.retype_panel.set_idle()
+        self.setCursor(Qt.CrossCursor)
+        self._update_bar_pos()
+        self.update()
+
+    def _merge_retype_blocks(self, items):
+        if not items:
+            return []
+        rows = []
+        for b in sorted(items, key=lambda x: (x["rect"].top(), x["rect"].left())):
+            placed = False
+            for row in rows:
+                ref = row[-1]["rect"]
+                ov = min(ref.bottom(), b["rect"].bottom()) - max(ref.top(), b["rect"].top())
+                h = max(4, min(ref.height(), b["rect"].height()))
+                gap = b["rect"].left() - ref.right()
+                if ov >= h * 0.5 and gap < max(10, h * 1.6):
+                    row.append(b)
+                    placed = True
+                    break
+            if not placed:
+                rows.append([b])
+        out = []
+        for row in rows:
+            row.sort(key=lambda x: x["rect"].left())
+            rect = QRect(row[0]["rect"])
+            text = row[0]["text"]
+            phys = list(row[0]["phys"])
+            score = row[0].get("score") or 0.0
+            for b in row[1:]:
+                gap = b["rect"].left() - rect.right()
+                sep = " " if gap > max(3, int(rect.height() * 0.16)) else ""
+                text = text + sep + b["text"]
+                rect = rect.united(b["rect"])
+                phys[0] = min(phys[0], b["phys"][0])
+                phys[1] = min(phys[1], b["phys"][1])
+                phys[2] = max(phys[2], b["phys"][2])
+                phys[3] = max(phys[3], b["phys"][3])
+                score = max(score, b.get("score") or 0.0)
+            out.append(
+                {
+                    "rect": rect,
+                    "phys": (int(phys[0]), int(phys[1]), int(phys[2]), int(phys[3])),
+                    "text": text,
+                    "score": score,
+                }
+            )
+        return out
+
+    def _ensure_retype_panel(self):
+        if self.retype_panel is None:
+            self.retype_panel = RetypePanel(self)
+            self.retype_panel.changed.connect(self._retype_preview)
+            self.retype_panel.applyRequested.connect(self._retype_apply)
+            self.retype_panel.closeRequested.connect(self._exit_retype_mode)
+            self.retype_panel.shapeChanged.connect(self._retype_shape_changed)
+            self.retype_panel.set_shape("rect")
+        self.retype_panel.show()
+        self.retype_panel.raise_()
+        self._layout_retype_panel()
+
+    def _retype_shape_changed(self, key):
+        if self.retype_region is not None:
+            self._retype_preview()
+
+    def _layout_retype_panel(self):
+        p = self.retype_panel
+        if p is None:
+            return
+        w = 336
+        h = min(p.pref_height(w), max(240, self.height() - 24))
+        bar = self.bar.geometry() if (self.bar and self.bar.isVisible()) else None
+        pad = 12
+        ys = [self.sel.top()]
+        if bar is not None:
+            ys.append(bar.top() - h - 8)
+            ys.append(bar.bottom() + 8)
+        ys.append(self.height() - h - 10)
+        cands = []
+        for cx in (self.sel.right() + pad, self.sel.left() - w - pad):
+            if cx >= 6 and cx + w <= self.width() - 6:
+                for cy in ys:
+                    cands.append((cx, cy))
+        cands.append((self.sel.left(), self.sel.top() - h - pad))
+        if bar is not None:
+            cands.append((self.sel.left(), bar.bottom() + 8))
+        cands.append((self.sel.left() + pad, self.sel.bottom() + pad + (bar.height() + 18 if bar else 0)))
+        cands.append((self.width() - w - 10, self.height() - h - 10))
+        chosen = None
+        for cx, cy in cands:
+            cx = int(max(6, min(cx, self.width() - w - 6)))
+            cy = int(max(6, min(cy, self.height() - h - 6)))
+            r = QRect(cx, cy, w, h)
+            if bar is not None and r.intersects(bar.adjusted(-4, -4, 4, 4)):
+                continue
+            chosen = r
+            break
+        if chosen is None:
+            cy = int(max(6, self.height() - h - 10))
+            chosen = QRect(int(max(6, self.width() - w - 10)), cy, w, h)
+        p.setGeometry(chosen)
+
+    def _retype_block_at(self, pos):
+        for i, b in enumerate(self.retype_blocks):
+            if b["rect"].adjusted(-2, -2, 2, 2).contains(pos):
+                return i
+        return -1
+
+    def _retype_to_phys(self, rect):
+        dpr = self.sel_dpr or 1.0
+        x0 = int(round((rect.left() - self.sel.left()) * dpr))
+        y0 = int(round((rect.top() - self.sel.top()) * dpr))
+        x1 = int(round((rect.right() + 1 - self.sel.left()) * dpr))
+        y1 = int(round((rect.bottom() + 1 - self.sel.top()) * dpr))
+        return x0, y0, max(x0 + 1, x1), max(y0 + 1, y1)
+
+    def _retype_pick(self, idx):
+        if idx < 0 or idx >= len(self.retype_blocks):
+            return
+        b = self.retype_blocks[idx]
+        style = {}
+        src = self._retype_source()
+        if src is not None:
+            style = retype_engine.analyze_region(src, b["phys"]) or {}
+        style.setdefault("align", "left")
+        self.retype_sel = idx
+        self.retype_region = QRect(b["rect"])
+        self.retype_lasso = []
+        self.retype_ink = style.get("ink_box")
+        self.retype_panel.load_style(style, b["text"])
+        self.retype_panel.set_source(b["text"], len(self.retype_blocks))
+        self._retype_preview()
+
+    def _retype_press(self, e):
+        pos = e.position().toPoint()
+        self._mouse = pos
+        if e.button() == Qt.RightButton:
+            self._exit_retype_mode()
+            return
+        if e.button() != Qt.LeftButton:
+            return
+        if not self.sel.contains(pos):
+            return
+        shape = self.retype_panel.shape() if self.retype_panel else "rect"
+        self.retype_start = pos
+        self.retype_drag = QRect(pos, QSize(1, 1))
+        self.retype_lasso = [QPoint(pos)] if shape == "lasso" else []
+        self.update()
+
+    def _retype_move(self, e):
+        pos = e.position().toPoint()
+        self._mouse = pos
+        if self.retype_drag is not None:
+            self.retype_drag = QRect(self.retype_start, pos).normalized()
+            shape = self.retype_panel.shape() if self.retype_panel else "rect"
+            if shape == "lasso":
+                last = self.retype_lasso[-1] if self.retype_lasso else None
+                if last is None or abs(last.x() - pos.x()) + abs(last.y() - pos.y()) >= 2:
+                    self.retype_lasso.append(QPoint(pos))
+            self.update()
+            return
+
+    def _retype_release(self, e):
+        if self.retype_drag is None:
+            return
+        pos = e.position().toPoint()
+        rect = QRect(self.retype_start, pos).normalized()
+        shape = self.retype_panel.shape() if self.retype_panel else "rect"
+        lasso = list(self.retype_lasso) if shape == "lasso" else []
+        self.retype_drag = None
+        self.retype_start = None
+        if rect.width() < 5 or rect.height() < 5:
+            self.retype_lasso = []
+            self.update()
+            return
+        self._retype_free_done(rect, lasso)
+
+    def _retype_free_done(self, rect, lasso=None):
+        from ..ocr.engine import OcrEngine
+
+        rect = QRect(rect).intersected(self.sel)
+        if rect.width() < 5 or rect.height() < 5:
+            self.retype_lasso = []
+            self.update()
+            return
+        src = self._retype_source()
+        if src is None:
+            return
+        pr = self._retype_to_phys(rect)
+        style = retype_engine.analyze_region(src, pr) or {}
+        style.setdefault("align", "left")
+        text = ""
+        if OcrEngine.available():
+            QApplication.setOverrideCursor(Qt.WaitCursor)
+            if self.retype_panel is not None:
+                self.retype_panel.set_busy(True)
+            QApplication.processEvents()
+            try:
+                sub = src[max(0, pr[1]):pr[3], max(0, pr[0]):pr[2]]
+                if sub.size:
+                    dpr = self.sel_dpr or 1.0
+                    got = OcrEngine.recognize_blocks(retype_engine.rgb_qimg(sub))
+                    rows = []
+                    for box, t, score in got:
+                        bx, by, bw, bh = box
+                        rows.append(
+                            {
+                                "rect": QRect(
+                                    int(round(bx / dpr)) + rect.left(),
+                                    int(round(by / dpr)) + rect.top(),
+                                    max(4, int(round(bw / dpr))),
+                                    max(4, int(round(bh / dpr))),
+                                ),
+                                "phys": (int(bx), int(by), int(bx + bw), int(by + bh)),
+                                "text": t,
+                                "score": score,
+                            }
+                        )
+                    merged = self._merge_retype_blocks(rows)
+                    text = "\n".join(m["text"] for m in merged if (m["text"] or "").strip())
+            except Exception as ex:
+                text = ""
+                self.notify.emit("文字识别失败：%s" % ex)
+            finally:
+                QApplication.restoreOverrideCursor()
+                if self.retype_panel is not None:
+                    self.retype_panel.set_busy(False)
+        self.retype_sel = -1
+        self.retype_region = QRect(rect)
+        self.retype_lasso = list(lasso or [])
+        self.retype_ink = style.get("ink_box")
+        self.retype_panel.load_style(style, text)
+        self.retype_panel.set_source(text)
+        self._retype_preview()
+        self.retype_panel.focus_text()
+
+    def _retype_preview(self):
+        if not self.retype_on or self.retype_region is None or self.retype_panel is None:
+            return
+        src = self._retype_source()
+        if src is None:
+            return
+        pr = self._retype_to_phys(self.retype_region)
+        dpr = self.sel_dpr or 1.0
+        lasso = None
+        if self.retype_lasso:
+            lasso = [
+                ((p.x() - self.sel.left()) * dpr, (p.y() - self.sel.top()) * dpr)
+                for p in self.retype_lasso
+            ]
+        QApplication.setOverrideCursor(Qt.WaitCursor)
+        try:
+            patch, win = retype_engine.make_patch(
+                src,
+                pr,
+                self.retype_panel.shape(),
+                lasso,
+                self.retype_panel.text(),
+                self.retype_panel.params(),
+                self.retype_ink,
+            )
+        except Exception as e:
+            patch, win = None, None
+            self.notify.emit("改字预览失败：%s" % e)
+        finally:
+            QApplication.restoreOverrideCursor()
+        if patch is None:
+            self.retype_preview = None
+            self.update()
+            return
+        q = retype_engine.rgb_qimg(patch)
+        lr = QRect(
+            int(round(win[0] / dpr)),
+            int(round(win[1] / dpr)),
+            max(1, int(round((win[2] - win[0]) / dpr))),
+            max(1, int(round((win[3] - win[1]) / dpr))),
+        )
+        self.retype_preview = (q, lr)
+        self.update()
+
+    def _retype_apply(self):
+        if self.retype_preview is None or self.retype_region is None:
+            return
+        q, lr = self.retype_preview
+        it = new_item("retype", self.color, self.stroke)
+        it["extra"]["rect"] = QRectF(lr)
+        it["extra"]["patch"] = q.copy()
+        it["extra"]["text"] = self.retype_panel.text() if self.retype_panel else ""
+        self._push_undo()
+        self.items.insert(0, it)
+        self.retype_src = None
+        self.retype_preview = None
+        self.retype_region = None
+        self.retype_lasso = []
+        self.retype_sel = -1
+        self.retype_ink = None
+        if self.retype_panel is not None:
+            self.retype_panel.set_idle()
+        tip = lr.translated(self.sel.topLeft())
+        self._toast("已应用改字", QPoint(tip.center().x(), tip.top()))
+        self.update()
+
+    def _paint_retype(self, p):
+        from PySide6.QtGui import QPainterPath
+
+        p.save()
+        if self.retype_preview is not None:
+            q, lr = self.retype_preview
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            p.drawImage(lr.translated(self.sel.topLeft()), q)
+        if self.retype_region is not None and self.retype_preview is None:
+            p.setPen(QPen(QColor(45, 108, 255, 220), 1, Qt.DashLine))
+            p.setBrush(Qt.NoBrush)
+            p.drawRect(self.retype_region)
+        if self.retype_drag is not None:
+            shape = self.retype_panel.shape() if self.retype_panel else "rect"
+            r = self.retype_drag.normalized()
+            p.setPen(QPen(QColor(45, 108, 255, 240), 1, Qt.DashLine))
+            p.setBrush(QColor(45, 108, 255, 36))
+            if shape == "lasso" and len(self.retype_lasso) >= 2:
+                path = QPainterPath(self.retype_lasso[0])
+                for pt in self.retype_lasso[1:]:
+                    path.lineTo(pt)
+                path.closeSubpath()
+                p.drawPath(path)
+            elif shape == "ellipse":
+                p.drawEllipse(r)
+            elif shape == "round":
+                p.drawRoundedRect(r, 6, 6)
             else:
-                p.setPen(QPen(QColor(45, 108, 255, 195), 1, Qt.DashLine))
-                p.setBrush(QColor(45, 108, 255, 52))
-            p.drawRect(r)
+                p.drawRect(r)
         p.restore()
+
+    def _exit_retype_mode(self):
+        self.retype_on = False
+        self.retype_blocks = []
+        self.retype_hover = -1
+        self.retype_sel = -1
+        self.retype_drag = None
+        self.retype_start = None
+        self.retype_lasso = []
+        self.retype_preview = None
+        self.retype_region = None
+        self.retype_ink = None
+        self.retype_src = None
+        if self.retype_panel is not None:
+            self.retype_panel.hide()
+        self.setCursor(Qt.CrossCursor)
+        self.update()
 
     def _begin_draw(self, pos):
         tool = self.tool
@@ -879,9 +1672,10 @@ class ShotOverlay(QWidget):
             it["pts"] = [QPointF(local)]
             it["text"] = str(self.number_counter)
             it["size"] = max(22, self.font_size + 4)
-            self.items.append(it)
             self._push_undo()
+            self.items.append(it)
             self.update()
+            QTimer.singleShot(30, lambda item=it: self._open_number_note(item))
             return
         if tool == "picker":
             g = pos + self.vrect.topLeft()
@@ -909,7 +1703,7 @@ class ShotOverlay(QWidget):
             return
         local = QPointF(pos.x() - self.sel.left(), pos.y() - self.sel.top())
         tool = self.tool
-        if tool in ("pen", "marker", "poly"):
+        if tool in ("pen", "marker", "poly", "leaf"):
             self.draw_item["pts"].append(local)
         else:
             self.draw_item["pts"] = [self.draw_item["pts"][0], local]
@@ -930,8 +1724,8 @@ class ShotOverlay(QWidget):
             if r.width() < 3 or r.height() < 3:
                 return
             it["pts"] = [r.topLeft(), r.bottomRight()]
-            self.items.append(it)
             self._push_undo()
+            self.items.append(it)
             return
         if it["kind"] == "automosaic":
             self._auto_mosaic(it)
@@ -943,10 +1737,10 @@ class ShotOverlay(QWidget):
             b = pts[-1]
             if abs(a.x() - b.x()) < 2 and abs(a.y() - b.y()) < 2:
                 return
-        if it["kind"] in ("pen", "poly") and len(pts) < 2:
+        if it["kind"] in ("pen", "poly", "leaf") and len(pts) < 2:
             return
-        self.items.append(it)
         self._push_undo()
+        self.items.append(it)
 
     def _auto_mosaic(self, it):
         if self.base_img is None:
@@ -965,8 +1759,8 @@ class ShotOverlay(QWidget):
         if not boxes:
             it2 = new_item("mosaic", self.color, self.stroke)
             it2["pts"] = [r.topLeft(), r.bottomRight()]
-            self.items.append(it2)
             self._push_undo()
+            self.items.append(it2)
             return
         logical = []
         for bx in boxes:
@@ -979,8 +1773,120 @@ class ShotOverlay(QWidget):
                 )
             )
         it["extra"]["boxes"] = logical
-        self.items.append(it)
         self._push_undo()
+        self.items.append(it)
+
+    def _number_rect(self, it):
+        try:
+            p = it["pts"][0]
+        except Exception:
+            return QRect()
+        r = float(it.get("size") or 22)
+        cx = self.sel.left() + p.x()
+        cy = self.sel.top() + p.y()
+        return QRect(int(cx - r) - 2, int(cy - r) - 2, int(r * 2) + 4, int(r * 2) + 4)
+
+    def _number_at(self, pos):
+        for it in reversed(self.items):
+            if it.get("kind") != "number":
+                continue
+            if self._number_rect(it).contains(pos):
+                return it
+        return None
+
+    def _open_note_at(self, pos):
+        it = self._number_at(pos)
+        if it is None:
+            return False
+        self._open_number_note(it)
+        return True
+
+    def _open_number_note(self, it):
+        if it is None:
+            return
+        bar = self.note_edit
+        if bar is None or not isinstance(bar, NoteBar):
+            bar = NoteBar(self)
+            bar.commitRequested.connect(self._commit_number_note)
+            bar.cancelRequested.connect(self._close_number_note)
+            bar.noteColorPicked.connect(self._note_text_color)
+            bar.numberColorPicked.connect(self._note_number_color)
+            self.note_edit = bar
+        self.note_item = it
+        self._note_orig = dict(it, extra=dict(it.get("extra", {})))
+        extra = it.get("extra", {})
+        bar.set_note(extra.get("note") or "")
+        bar.set_note_color(extra.get("note_color") or it.get("color") or "#FF3B30")
+        bar.set_number_color(it.get("color") or "#FF3B30")
+        w = bar.sizeHint().width()
+        h = bar.sizeHint().height()
+        w = max(290, min(w, 360))
+        h = max(78, h)
+        r = self._number_rect(it)
+        x = r.right() + 12
+        if x + w > self.width() - 8:
+            x = r.left() - w - 12
+        x = max(8, min(x, self.width() - w - 8))
+        y = r.center().y() - h // 2
+        y = max(8, min(y, self.height() - h - 8))
+        bar.setGeometry(int(x), int(y), int(w), int(h))
+        bar.show()
+        bar.raise_()
+        bar.edit.setFocus(Qt.OtherFocusReason)
+        bar.edit.selectAll()
+
+    def _note_text_color(self, color):
+        it = self.note_item
+        if it is None:
+            return
+        it.setdefault("extra", {})["note_color"] = color
+        self.update()
+
+    def _note_number_color(self, color):
+        it = self.note_item
+        if it is None:
+            return
+        it["color"] = color
+        self.update()
+
+    def _commit_number_note(self):
+        it = self.note_item
+        bar = self.note_edit
+        if bar is None or not isinstance(bar, NoteBar):
+            return
+        note = bar.note().strip()
+        changed = False
+        if it is not None:
+            orig = self._note_orig or {}
+            oe = orig.get("extra", {})
+            old_note = oe.get("note") or ""
+            old_nc = oe.get("note_color") or ""
+            extra = it.setdefault("extra", {})
+            if note != old_note or (extra.get("note_color") or "") != old_nc:
+                changed = True
+            if it.get("color") != orig.get("color"):
+                changed = True
+            if note:
+                extra["note"] = note
+                if not extra.get("note_color"):
+                    extra["note_color"] = it.get("color") or "#FF3B30"
+            else:
+                extra.pop("note", None)
+                extra.pop("note_color", None)
+            if changed:
+                snap = [self._note_orig if s is it else s for s in self.items]
+                self.undo.append(snap)
+                self.redo = []
+                if self.bar:
+                    self._update_bar_state()
+        self._close_number_note()
+        self.update()
+
+    def _close_number_note(self):
+        if self.note_edit is not None:
+            self.note_edit.hide()
+        self.note_item = None
+        self._note_orig = None
 
     def _push_undo(self):
         self.undo.append(list(self.items))
@@ -991,8 +1897,10 @@ class ShotOverlay(QWidget):
     def do_undo(self):
         if not self.undo:
             return
+        self._close_number_note()
         self.redo.append(list(self.items))
         self.items = self.undo.pop()
+        self.retype_src = None
         if self.bar:
             self._update_bar_state()
         self.update()
@@ -1000,8 +1908,10 @@ class ShotOverlay(QWidget):
     def do_redo(self):
         if not self.redo:
             return
+        self._close_number_note()
         self.undo.append(list(self.items))
         self.items = self.redo.pop()
+        self.retype_src = None
         if self.bar:
             self._update_bar_state()
         self.update()
@@ -1043,8 +1953,8 @@ class ShotOverlay(QWidget):
             it["pts"] = [QPointF(self.editor_pos)]
             it["text"] = text
             it["size"] = self.font_size
-            self.items.append(it)
             self._push_undo()
+            self.items.append(it)
         self.update()
         self.setFocus()
 
@@ -1106,16 +2016,11 @@ class ShotOverlay(QWidget):
             p.setBrush(Qt.NoBrush)
             p.drawRect(self.sel.adjusted(0, 0, -1, -1))
 
-            p.setPen(Qt.NoPen)
-            p.setBrush(QColor(45, 108, 255))
-            for pt in self._handle_points():
-                p.drawRect(QRect(pt.x() - 2, pt.y() - 2, 5, 5))
-
-            if self.mode_drag in ("select", "move", "resize") or self._mouse_in_sel():
+            if self.mode_drag == "select":
                 self._draw_size_tip(p)
 
-            if self.text_blocks:
-                self._paint_text_blocks(p)
+            if self.retype_on:
+                self._paint_retype(p)
 
         if self.mode == "shot" and (self.sel.isNull() or self.sel.width() < 2):
             self._draw_magnifier(p, getattr(self, "_mouse", None))
@@ -1248,10 +2153,16 @@ class ShotOverlay(QWidget):
         p = QPainter(img)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.scale(self.sel_dpr, self.sel_dpr)
+        stack = list(self.items)
+        if self.retype_preview is not None:
+            q, lr = self.retype_preview
+            it = new_item("retype", self.color, self.stroke)
+            it["extra"]["rect"] = QRectF(lr)
+            it["extra"]["patch"] = q
+            stack.append(it)
         if self.draw_item is not None:
-            paint_items(p, self.items + [self.draw_item], img, self.sel_dpr)
-        else:
-            paint_items(p, self.items, img, self.sel_dpr)
+            stack.append(self.draw_item)
+        paint_items(p, stack, img, self.sel_dpr)
         p.end()
         return img
 
@@ -1312,7 +2223,18 @@ class ShotOverlay(QWidget):
             pass
         bar = getattr(self, "longbar", None)
         self.longbar = None
-        for w in (self.bar, self.editor, bar, self.text_panel):
+        for w in (
+            self.bar,
+            self.editor,
+            bar,
+            self.text_panel,
+            self.text_layer,
+            self.sel_bar,
+            self.lang_bar,
+            self.result_box,
+            self.retype_panel,
+            self.note_edit,
+        ):
             try:
                 if w:
                     w.hide()

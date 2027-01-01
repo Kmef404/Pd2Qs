@@ -290,8 +290,6 @@ class MainApp(QObject):
         self.a_shot.triggered.connect(self.take_shot)
         self.a_long = QAction("长截图", m)
         self.a_long.triggered.connect(self.take_longshot)
-        self.a_ocr = QAction("屏幕识图", m)
-        self.a_ocr.triggered.connect(self.take_ocr)
         self.a_trans = QAction("屏幕翻译", m)
         self.a_trans.triggered.connect(self.take_translate)
         self.a_record_full = QAction("录屏 · 全屏", m)
@@ -301,8 +299,8 @@ class MainApp(QObject):
         self.a_stop = QAction("停止录制", m)
         self.a_stop.triggered.connect(self.stop_recording)
         self.a_stop.setEnabled(False)
-        self.a_pin = QAction("贴图（剪贴板）", m)
-        self.a_pin.triggered.connect(self.pin_clipboard)
+        self.a_pin = QAction("贴图（从图片库）", m)
+        self.a_pin.triggered.connect(self.pin_picker)
         self.a_collage = QAction("拼图", m)
         self.a_collage.triggered.connect(lambda: self.open_collage(None))
         self.a_settings = QAction("设置…", m)
@@ -313,7 +311,6 @@ class MainApp(QObject):
         m.addSeparator()
         m.addAction(self.a_shot)
         m.addAction(self.a_long)
-        m.addAction(self.a_ocr)
         m.addAction(self.a_trans)
         m.addSeparator()
         m.addAction(self.a_record_full)
@@ -331,7 +328,6 @@ class MainApp(QObject):
                 self.a_window,
                 self.a_shot,
                 self.a_long,
-                self.a_ocr,
                 self.a_trans,
                 self.a_record_full,
                 self.a_record_region,
@@ -348,7 +344,6 @@ class MainApp(QObject):
         for a, key in (
             (self.a_shot, "hotkey_shot"),
             (self.a_long, "hotkey_longshot"),
-            (self.a_ocr, "hotkey_ocr"),
             (self.a_trans, "hotkey_trans"),
             (self.a_record_full, "hotkey_record"),
             (self.a_pin, "hotkey_pin"),
@@ -408,7 +403,7 @@ class MainApp(QObject):
             else:
                 self.record_fullscreen()
         elif name == "hotkey_pin":
-            self.pin_clipboard()
+            self.pin_picker()
 
     def on_action(self, key):
         if key == "shot":
@@ -426,7 +421,7 @@ class MainApp(QObject):
         elif key == "stop":
             self.stop_recording()
         elif key == "pin":
-            self.pin_clipboard()
+            self.pin_picker()
         elif key == "collage":
             self.open_collage(None)
 
@@ -563,6 +558,32 @@ class MainApp(QObject):
         img = cb.image()
         if img.isNull():
             self.status("剪贴板里没有图片", 3000)
+            return
+        self.make_pin(img, 1.0)
+
+    def pin_picker(self):
+        from app.pin.picker import PinPicker
+
+        if getattr(self, "picker", None) is not None:
+            try:
+                self.picker.close()
+            except Exception:
+                pass
+        start = CFG.get("save_dir") or ""
+        pw = PinPicker(start)
+        pw.setWindowIcon(make_app_icon())
+        pw.pinRequested.connect(self.pin_file)
+        pw.show()
+        pw.raise_()
+        pw.activateWindow()
+        self.picker = pw
+
+    def pin_file(self, path):
+        from PySide6.QtGui import QImage
+
+        img = QImage(path)
+        if img.isNull():
+            self.status("这张图打不开", 3000)
             return
         self.make_pin(img, 1.0)
 

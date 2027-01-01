@@ -42,6 +42,27 @@ def _draw(p, name, color, s):
         path.lineTo(17 * f, 5.4 * f)
         p.drawPath(path)
         return
+    if name == "leaf":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        path = QPainterPath(QPointF(4.0 * f, 16.4 * f))
+        path.cubicTo(QPointF(7.2 * f, 9.2 * f), QPointF(11.2 * f, 6.4 * f), QPointF(16.6 * f, 4.0 * f))
+        path.cubicTo(QPointF(15.2 * f, 9.6 * f), QPointF(12.4 * f, 14.4 * f), QPointF(4.0 * f, 16.4 * f))
+        path.closeSubpath()
+        p.drawPath(path)
+        return
+    if name == "check":
+        path = QPainterPath(QPointF(4.4 * f, 10.6 * f))
+        path.lineTo(8.4 * f, 15.0 * f)
+        path.lineTo(16.0 * f, 5.4 * f)
+        pen = QPen(QColor(color))
+        pen.setWidthF(2.2 * f)
+        pen.setCapStyle(Qt.RoundCap)
+        pen.setJoinStyle(Qt.RoundJoin)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawPath(path)
+        return
     if name == "pen":
         p.drawLine(QPointF(4.6 * f, 15.4 * f), QPointF(14.6 * f, 5.4 * f))
         p.drawLine(QPointF(12.4 * f, 3.6 * f), QPointF(16.4 * f, 7.6 * f))
@@ -116,25 +137,28 @@ def _draw(p, name, color, s):
         p.setPen(Qt.NoPen)
         p.drawEllipse(QRectF(10.2 * f, 3.6 * f, 6.4 * f, 6.4 * f))
         return
-    if name == "undo":
-        path = QPainterPath(QPointF(6.0 * f, 7.0 * f))
-        path.lineTo(3.4 * f, 9.6 * f)
-        path.lineTo(6.0 * f, 12.2 * f)
+    if name in ("undo", "redo"):
+        mir = name == "redo"
+
+        def X(v):
+            return (20.0 - v) * f if mir else v * f
+
+        def Y(v):
+            return v * f
+
+        _pen(p, color, 2.6 * f)
+        path = QPainterPath(QPointF(X(5.0), Y(15.4)))
+        path.lineTo(QPointF(X(11.4), Y(15.4)))
+        path.cubicTo(QPointF(X(16.4), Y(15.4)), QPointF(X(16.4), Y(8.4)), QPointF(X(11.4), Y(8.4)))
+        path.lineTo(QPointF(X(6.6), Y(8.4)))
         p.drawPath(path)
-        p.drawLine(QPointF(3.4 * f, 9.6 * f), QPointF(12.4 * f, 9.6 * f))
         p.setBrush(QColor(color))
         p.setPen(Qt.NoPen)
-        p.drawRect(QRectF(11.6 * f, 9.6 * f, 5.0 * f, 6.4 * f))
-        return
-    if name == "redo":
-        path = QPainterPath(QPointF(14.0 * f, 7.0 * f))
-        path.lineTo(16.6 * f, 9.6 * f)
-        path.lineTo(14.0 * f, 12.2 * f)
-        p.drawPath(path)
-        p.drawLine(QPointF(16.6 * f, 9.6 * f), QPointF(7.6 * f, 9.6 * f))
-        p.setBrush(QColor(color))
-        p.setPen(Qt.NoPen)
-        p.drawRect(QRectF(3.4 * f, 9.6 * f, 5.0 * f, 6.4 * f))
+        head = QPainterPath(QPointF(X(2.6), Y(8.4)))
+        head.lineTo(QPointF(X(7.0), Y(5.4)))
+        head.lineTo(QPointF(X(7.0), Y(11.4)))
+        head.closeSubpath()
+        p.drawPath(head)
         return
     if name == "save":
         p.drawLine(QPointF(10 * f, 3.4 * f), QPointF(10 * f, 12.6 * f))
@@ -168,6 +192,15 @@ def _draw(p, name, color, s):
         p.setPen(Qt.NoPen)
         for i in range(3):
             p.drawRect(QRectF((5.4) * f, (7.0 + i * 2.8) * f, (9.0 - i * 2.0) * f, 1.3 * f))
+        return
+    if name == "retype":
+        p.drawRect(QRectF(2.4 * f, 2.4 * f, 15.2 * f, 15.2 * f))
+        font = QFont("Microsoft YaHei UI")
+        font.setPixelSize(int(11.5 * f))
+        font.setBold(True)
+        p.setFont(font)
+        p.setPen(QPen(QColor(color)))
+        p.drawText(QRectF(2.4 * f, 2.0 * f, 15.2 * f, 15.2 * f), Qt.AlignCenter, "改")
         return
     if name == "trans":
         font = QFont("Segoe UI")

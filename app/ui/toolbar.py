@@ -51,7 +51,7 @@ TOOLS = [
     ("ellipse", "椭圆", "ellipse"),
     ("arrow", "箭头", "arrow"),
     ("line", "直线", "line"),
-    ("poly", "折线", "poly"),
+    ("leaf", "柳叶笔", "leaf"),
     ("pen", "画笔", "pen"),
     ("marker", "荧光笔", "marker"),
     ("text", "文字", "text"),
@@ -119,27 +119,27 @@ class ShotBar(QWidget):
 
         lay.addWidget(self._sep())
 
-        self.save_btn = self._mk("保存 (Ctrl+S)", "save")
+        self.save_btn = self._mk("保存 (Ctrl+S)", "check")
         self.copy_btn = self._mk("复制 (Ctrl+C)", "copy")
         self.pin_btn = self._mk("贴到屏幕 (Ctrl+T)", "pin")
-        self.ocr_btn = self._mk("提取文字 (OCR)", "ocr")
-        self.trans_btn = self._mk("翻译", "trans")
+        self.ocr_btn = self._mk("识别文字（可选中复制或翻译）", "ocr")
+        self.retype_btn = self._mk("改字（无痕替换图中文字）", "retype")
         self.water_btn = self._mk("添加水印", "watermark")
         self.collage_btn = self._mk("拼图", "collage")
         self.close_btn = self._mk("退出 (Esc)", "close")
-        lay.addWidget(self.save_btn)
         lay.addWidget(self.copy_btn)
         lay.addWidget(self.pin_btn)
         lay.addWidget(self.ocr_btn)
-        lay.addWidget(self.trans_btn)
+        lay.addWidget(self.retype_btn)
         lay.addWidget(self.water_btn)
         lay.addWidget(self.collage_btn)
+        lay.addWidget(self.save_btn)
         lay.addWidget(self.close_btn)
         self.save_btn.clicked.connect(lambda: self.actionRequested.emit("save"))
         self.copy_btn.clicked.connect(lambda: self.actionRequested.emit("copy"))
         self.pin_btn.clicked.connect(lambda: self.actionRequested.emit("pin"))
         self.ocr_btn.clicked.connect(lambda: self.actionRequested.emit("ocr"))
-        self.trans_btn.clicked.connect(lambda: self.actionRequested.emit("translate"))
+        self.retype_btn.clicked.connect(lambda: self.actionRequested.emit("retype"))
         self.water_btn.clicked.connect(lambda: self.actionRequested.emit("watermark"))
         self.collage_btn.clicked.connect(lambda: self.actionRequested.emit("collage"))
         self.close_btn.clicked.connect(lambda: self.actionRequested.emit("cancel"))
@@ -235,7 +235,5 @@ class ShotBar(QWidget):
     def set_undo_state(self, can_undo, can_redo):
         self.undo_btn.setEnabled(can_undo)
         self.redo_btn.setEnabled(can_redo)
-        color = "rgba(235,235,240,215)" if can_undo else "rgba(235,235,240,70)"
-        self.undo_btn.setIcon(make_icon("undo", color))
-        color2 = "rgba(235,235,240,215)" if can_redo else "rgba(235,235,240,70)"
-        self.redo_btn.setIcon(make_icon("redo", color2))
+        self.undo_btn.setIcon(make_icon("undo", "#f2f2f7" if can_undo else "#5e5e68"))
+        self.redo_btn.setIcon(make_icon("redo", "#f2f2f7" if can_redo else "#5e5e68"))

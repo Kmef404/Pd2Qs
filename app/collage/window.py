@@ -1,7 +1,7 @@
 import math
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QAction,
     QColor,
@@ -55,6 +55,8 @@ QPushButton:hover { background: #34343e; }
 QPushButton#Primary { background: #2d6cff; border-color: #2d6cff; color: #ffffff; }
 QPushButton#Primary:hover { background: #3f7bff; }
 QFrame#Sep { background: #3a3a44; }
+QLabel#Zoom { color: #9a9aa5; font-size: 11px; }
+
 QLabel { color: #d8d8e0; }
 QSpinBox { background: #2b2b33; color: #e6e6ec; border: 1px solid #3a3a44;
     border-radius: 5px; padding: 2px 4px; }
@@ -317,6 +319,16 @@ class CanvasItem(QGraphicsPixmapItem):
         t1 = self.transform()
         self.setPos(self.pos() + (t0.map(u) - t1.map(u)))
 
+    def scale_at(self, scene_pt, factor, clamp=True):
+        q = self.mapFromScene(scene_pt)
+        sx, sy = self._sxy()
+        self._set_sxy(sx * factor, sy * factor)
+        after = self.mapToScene(q)
+        d = scene_pt - after
+        self.setPos(self.pos() + d)
+        if clamp:
+            self.clamp_to_canvas()
+
     def clamp_to_canvas(self):
         win = self.win
         if win is None:
@@ -465,13 +477,7 @@ class CanvasItem(QGraphicsPixmapItem):
             self.win.commit_edit()
 
     def wheelEvent(self, e):
-        sx, sy = self._sxy()
-        step = 1.08 if e.angleDelta().y() > 0 else 1 / 1.08
-        self._set_sxy(sx * step, sy * step)
-        self.clamp_to_canvas()
-        if self.win:
-            self.win.commit_edit()
-        e.accept()
+        e.ignore()
 
     def contextMenuEvent(self, e):
         menu = QMenu()
@@ -553,6 +559,16 @@ class CanvasView(QGraphicsView):
         self.setAcceptDrops(True)
         self.setFrameShape(QGraphicsView.NoFrame)
         self.win = None
+        self._edit_item = None
+        self._edit_timer = QTimer(self)
+        self._edit_timer.setSingleShot(True)
+        self._edit_timer.timeout.connect(self._finish_wheel)
+
+    def _finish_wheel(self):
+        it = self._edit_item
+        self._edit_item = None
+        if it is not None and it.win is not None:
+            it.win.commit_edit()
 
     def drawBackground(self, p, rect):
         p.fillRect(rect, QColor("#0f0f13"))
@@ -603,27 +619,30 @@ class CanvasView(QGraphicsView):
         return None
 
     def wheelEvent(self, e):
-        if e.modifiers() & Qt.ControlModifier:
-            factor = 1.12 if e.angleDelta().y() > 0 else 1 / 1.12
-            self.scale(factor, factor)
+        d = e.angleDelta().y()
+        if d == 0:
+            d = e.pixelDelta().y() * 8
+        if d == 0:
             e.accept()
             return
         it = self._item_under(e.position().toPoint())
-        if isinstance(it, CanvasItem):
-            if e.modifiers() & Qt.ShiftModifier:
-                step = 3.0 if e.angleDelta().y() > 0 else -3.0
-                it.setRotation((it.rotation() + step) % 360)
-            else:
-                sx, sy = it._sxy()
-                step = 1.08 if e.angleDelta().y() > 0 else 1 / 1.08
-                it._set_sxy(sx * step, sy * step)
-                it.clamp_to_canvas()
-            if it.win:
-                it.win.commit_edit()
+        if it is None:
             e.accept()
             return
-        factor = 1.12 if e.angleDelta().y() > 0 else 1 / 1.12
-        self.scale(factor, factor)
+        p = self.mapToScene(e.position().toPoint())
+        f = 1.07 ** (max(-360, min(360, d)) / 120.0)
+        f = max(0.85, min(1.2, f))
+        if it.win is not None and self._edit_item is None:
+            it.win.begin_edit()
+            self._edit_item = it
+        if not it.isSelected():
+            self.scene.clearSelection()
+            it.setSelected(True)
+        it.scale_at(p, f, clamp=False)
+        if f < 1.0:
+            it.clamp_to_canvas()
+        self._edit_timer.start(420)
+        e.accept()
 
     def dragEnterEvent(self, e):
         if e.mimeData().hasUrls():
@@ -702,13 +721,13 @@ class CollageWindow(QMainWindow):
         add("粘贴 (Ctrl+V)", "pin", self.paste_image)
         add("删除选中 (Del)", "trash", self.delete_selected)
         sep()
-        add("撤销 (Ctrl+Z)", "undo", self.undo)
-        add("重做 (Ctrl+Y)", "redo", self.redo)
+        self.b_undo = add("撤销 (Ctrl+Z)", "undo", self.undo)
+        self.b_redo = add("重做 (Ctrl+Y)", "redo", self.redo)
         self.b_reset = QPushButton("重置")
         self.b_reset.setToolTip("重置选中图片的缩放、旋转与翻转")
         self.b_reset.clicked.connect(self.reset_selected)
         bl.addWidget(self.b_reset)
-        self.b_crop = add("裁剪选中图片", "crop", self.start_crop)
+        self.b_crop = add("裁剪选中图片（点一次进入裁剪，确定或取消后退出）", "crop", self.start_crop, True)
         sep()
         add("置顶", "front", lambda: self._z(+1))
         add("置底", "back", lambda: self._z(-1))
@@ -756,9 +775,10 @@ class CollageWindow(QMainWindow):
         if image is not None and not image.isNull():
             self.add_pixmap(QPixmap.fromImage(image), center=True)
         self.statusBar().showMessage(
-            "拖入图片或 Ctrl+V 粘贴，边缘单向拉伸、四角等比缩放，图片上方箭头旋转，滚轮缩放选中图片，右键更多操作"
+            "拖入图片或 Ctrl+V 粘贴，边缘单向拉伸、四角等比缩放，图片上方箭头旋转，滚轮以鼠标为中心缩放选中的图片，右键更多操作"
         )
         self.fit_window()
+        self._sync_undo()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape and self._cropping_item is not None:
@@ -842,6 +862,15 @@ class CollageWindow(QMainWindow):
         if len(self._undo) > 80:
             self._undo.pop(0)
         self._redo.clear()
+        self._sync_undo()
+
+    def _sync_undo(self):
+        u = bool(self._undo)
+        r = bool(self._redo)
+        self.b_undo.setEnabled(u)
+        self.b_redo.setEnabled(r)
+        self.b_undo.setIcon(make_icon("undo", "#f2f2f7" if u else "#5e5e68"))
+        self.b_redo.setIcon(make_icon("redo", "#f2f2f7" if r else "#5e5e68"))
 
     def _restore(self, state):
         for it in self._items():
@@ -862,6 +891,7 @@ class CollageWindow(QMainWindow):
             return
         self._redo.append(self._state())
         self._restore(self._undo.pop())
+        self._sync_undo()
         self.statusBar().showMessage("已撤销")
 
     def redo(self):
@@ -870,6 +900,7 @@ class CollageWindow(QMainWindow):
             return
         self._undo.append(self._state())
         self._restore(self._redo.pop())
+        self._sync_undo()
         self.statusBar().showMessage("已重做")
 
     def reset_selected(self):
@@ -884,10 +915,15 @@ class CollageWindow(QMainWindow):
         self.statusBar().showMessage("已重置 %d 张图片" % len(sel))
 
     def start_crop(self):
+        if self._cropping_item is not None:
+            self.cancel_crop()
+            return
         it = self._single_sel()
         if it is None:
+            self.b_crop.setChecked(False)
             self.statusBar().showMessage("先选中一张图片再裁剪")
             return
+        self.b_crop.setChecked(True)
         if self._cropping_item is not None and self._cropping_item is not it:
             self._cropping_item.end_crop()
         self._cropping_item = it
@@ -905,6 +941,7 @@ class CollageWindow(QMainWindow):
     def apply_crop(self):
         it = self._cropping_item
         if it is None:
+            self.b_crop.setChecked(False)
             self.b_crop_ok.hide()
             self.b_crop_cancel.hide()
             return
@@ -915,6 +952,7 @@ class CollageWindow(QMainWindow):
             return
         self._cropping_item = None
         self._crop_z = None
+        self.b_crop.setChecked(False)
         self.b_crop_ok.hide()
         self.b_crop_cancel.hide()
         self.begin_edit()
@@ -936,6 +974,7 @@ class CollageWindow(QMainWindow):
                 self.commit_edit()
         self._cropping_item = None
         self._crop_z = None
+        self.b_crop.setChecked(False)
         self.b_crop_ok.hide()
         self.b_crop_cancel.hide()
         self.statusBar().showMessage("已取消裁剪")

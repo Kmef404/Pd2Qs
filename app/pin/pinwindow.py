@@ -1,7 +1,16 @@
 import math
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, Signal
-from PySide6.QtGui import QAction, QColor, QGuiApplication, QImage, QPainter, QPen
+from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QAction,
+    QColor,
+    QGuiApplication,
+    QImage,
+    QPainter,
+    QPen,
+    QPixmap,
+    QTransform,
+)
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QWidget
 
 from ..config import CFG
@@ -31,13 +40,29 @@ class PinWindow(QWidget):
         self._resizing = False
         self._resize_edge = None
         self._moved = False
+        self._cache = None
+        self._cache_size = QSize()
+        self._cache_timer = QTimer(self)
+        self._cache_timer.setSingleShot(True)
+        self._cache_timer.timeout.connect(self._rebuild_cache)
+        self._zoom_pending = 0.0
+        self._zoom_fx = 0.5
+        self._zoom_fy = 0.5
+        self._zoom_gp = QPoint()
+        self._zoom_timer = QTimer(self)
+        self._zoom_timer.setSingleShot(True)
+        self._zoom_timer.timeout.connect(self._apply_zoom)
         self.setWindowOpacity(1.0)
         self.setMouseTracking(True)
         avail = QGuiApplication.primaryScreen().availableGeometry()
-        lw = image.width() / self.dpr
-        lh = image.height() / self.dpr
-        if lw > avail.width() * 0.86 or lh > avail.height() * 0.86:
-            self.scale = min(avail.width() * 0.86 / lw, avail.height() * 0.86 / lh)
+        if (
+            image.width() * self.scale > avail.width() * 0.86
+            or image.height() * self.scale > avail.height() * 0.86
+        ):
+            self.scale = min(
+                avail.width() * 0.86 / max(1, image.width()),
+                avail.height() * 0.86 / max(1, image.height()),
+            )
         self._apply_size()
         if pos is None:
             g = QGuiApplication.primaryScreen().availableGeometry()
@@ -65,16 +90,83 @@ class PinWindow(QWidget):
     def _apply_size(self):
         self.resize(self._rotated_size())
 
+    def _min_scale(self):
+        return 0.02
+
+    def _max_scale(self):
+        scr = self.screen() or QGuiApplication.primaryScreen()
+        if scr is None:
+            return 1.0 / self.dpr
+        av = scr.availableGeometry()
+        s = min(
+            av.width() * 0.98 / max(1, self.img.width()),
+            av.height() * 0.98 / max(1, self.img.height()),
+        )
+        return max(0.05, s)
+
+    def _rebuild_cache(self):
+        if self.img.isNull():
+            return
+        b = self._base_size()
+        if b.width() > 16000 or b.height() > 16000:
+            return
+        d = self.devicePixelRatioF() or 1.0
+        w = max(1, int(b.width() * d))
+        h = max(1, int(b.height() * d))
+        pm = QPixmap.fromImage(self.img.scaled(w, h, Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+        pm.setDevicePixelRatio(d)
+        self._cache = pm
+        self._cache_size = b
+        self.update()
+
+    def _anchor_frac(self, pos):
+        b = self._base_size()
+        v = QPointF(pos) - QPointF(self.width() / 2.0, self.height() / 2.0)
+        t = QTransform()
+        t.rotate(-self.angle)
+        v = t.map(v)
+        if self.flip_h:
+            v.setX(-v.x())
+        if self.flip_v:
+            v.setY(-v.y())
+        fx = (v.x() + b.width() / 2.0) / max(1.0, b.width())
+        fy = (v.y() + b.height() / 2.0) / max(1.0, b.height())
+        return fx, fy
+
+    def _window_pt(self, fx, fy):
+        b = self._base_size()
+        u = QPointF(fx * b.width() - b.width() / 2.0, fy * b.height() - b.height() / 2.0)
+        if self.flip_h:
+            u.setX(-u.x())
+        if self.flip_v:
+            u.setY(-u.y())
+        t = QTransform()
+        t.rotate(self.angle)
+        v = t.map(u)
+        return QPointF(self.width() / 2.0 + v.x(), self.height() / 2.0 + v.y())
+
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
-        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
         p.translate(self.rect().center())
         p.rotate(self.angle)
         b = self._base_size()
         p.scale(-1 if self.flip_h else 1, -1 if self.flip_v else 1)
-        p.drawImage(QRectF(-b.width() / 2, -b.height() / 2, b.width(), b.height()), self.img)
-        p.scale(1, 1)
+        target = QRectF(-b.width() / 2, -b.height() / 2, b.width(), b.height())
+        draw_cache = False
+        if self._cache is not None:
+            r = b.width() / max(1.0, float(self._cache_size.width()))
+            if 0.5 <= r <= 1.6:
+                draw_cache = True
+                p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+                p.drawPixmap(target, self._cache, QRectF(self._cache.rect()))
+                if abs(r - 1.0) > 0.06 and not self._cache_timer.isActive():
+                    self._cache_timer.start(110)
+        if not draw_cache:
+            p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+            p.drawImage(target, self.img)
+            if not self._cache_timer.isActive():
+                self._cache_timer.start(110)
         p.resetTransform()
         p.setPen(QPen(QColor(255, 255, 255, 40), 1))
         p.setBrush(Qt.NoBrush)
@@ -140,28 +232,66 @@ class PinWindow(QWidget):
             self._dragging = False
             self._resizing = False
             if self._moved:
+                self._keep_on_screen()
                 self.update()
 
     def mouseDoubleClickEvent(self, e):
         if e.button() == Qt.LeftButton:
             self.close()
 
+    def _keep_on_screen(self):
+        scr = self.screen() or QGuiApplication.primaryScreen()
+        if scr is None:
+            return
+        g = scr.availableGeometry()
+        r = self.geometry()
+        x = min(max(r.x(), g.left() - r.width() + 56), g.right() - 56)
+        y = min(max(r.y(), g.top()), g.bottom() - 40)
+        if x != r.x() or y != r.y():
+            self.move(x, y)
+
     def wheelEvent(self, e):
         delta = e.angleDelta().y()
+        if delta == 0:
+            delta = e.pixelDelta().y() * 8
+        if delta == 0:
+            return
+        steps = max(-3.0, min(3.0, delta / 120.0))
         if e.modifiers() & Qt.ControlModifier:
-            self.angle += 3.0 if delta > 0 else -3.0
+            center = self.frameGeometry().center()
+            self.angle += 3.0 * steps
             self.angle = self.angle % 360
-        elif e.modifiers() & Qt.ShiftModifier:
-            step = 0.05 if delta > 0 else -0.05
-            self.alpha = max(0.15, min(1.0, self.alpha + step))
+            self._apply_size()
+            self.move(center.x() - self.width() // 2, center.y() - self.height() // 2)
+            self.update()
+            return
+        if e.modifiers() & Qt.ShiftModifier:
+            self.alpha = max(0.15, min(1.0, self.alpha + 0.05 * steps))
             self.setWindowOpacity(self.alpha)
             return
-        else:
-            step = 1.1 if delta > 0 else 1 / 1.1
-            self.scale = max(0.05, min(12.0, self.scale * step))
+        gp = self.mapToGlobal(e.position().toPoint())
+        if self._zoom_pending <= 0.0:
+            self._zoom_fx, self._zoom_fy = self._anchor_frac(e.position())
+            self._zoom_gp = gp
+        self._zoom_pending += steps
+        if not self._zoom_timer.isActive():
+            self._zoom_timer.start(8)
+
+    def _apply_zoom(self):
+        steps = self._zoom_pending
+        self._zoom_pending = 0.0
+        if abs(steps) < 1e-6:
+            return
+        old = self.scale
+        self.scale = max(self._min_scale(), min(self._max_scale(), self.scale * (1.07 ** steps)))
+        if abs(self.scale - old) < 1e-9:
+            return
         self._apply_size()
-        center = self.frameGeometry().center()
-        self.move(center.x() - self.width() // 2, center.y() - self.height() // 2)
+        wp = self._window_pt(self._zoom_fx, self._zoom_fy)
+        self.move(
+            int(round(self._zoom_gp.x() - wp.x())),
+            int(round(self._zoom_gp.y() - wp.y())),
+        )
         self.update()
 
     def keyPressEvent(self, e):

@@ -136,6 +136,70 @@ def _arrow_head(p0, p1, size):
     return QPolygonF([p1, p2, p3])
 
 
+def _resample(pts, step=2.0):
+    out = [QPointF(pts[0])]
+    for i in range(1, len(pts)):
+        p0 = pts[i - 1]
+        p1 = pts[i]
+        seg = math.hypot(p1.x() - p0.x(), p1.y() - p0.y())
+        if seg <= 0.01:
+            continue
+        d = step
+        while d < seg:
+            t = d / seg
+            out.append(QPointF(p0.x() + (p1.x() - p0.x()) * t, p0.y() + (p1.y() - p0.y()) * t))
+            d += step
+    out.append(QPointF(pts[-1]))
+    return out
+
+
+def _leaf_path(pts, w):
+    if len(pts) < 2:
+        return None
+    seq = _resample(pts, max(1.5, float(w) * 0.6))
+    if len(seq) < 2:
+        return None
+    for _ in range(3):
+        sm = [seq[0]]
+        for i in range(1, len(seq) - 1):
+            sm.append(
+                QPointF(
+                    (seq[i - 1].x() + seq[i].x() * 2 + seq[i + 1].x()) / 4.0,
+                    (seq[i - 1].y() + seq[i].y() * 2 + seq[i + 1].y()) / 4.0,
+                )
+            )
+        sm.append(seq[-1])
+        seq = sm
+    n = len(seq)
+    thick = max(5.0, float(w) * 3.4)
+    left = []
+    right = []
+    for i, p in enumerate(seq):
+        t = i / float(max(1, n - 1))
+        hw = thick * (math.sin(math.pi * t) ** 0.55)
+        if i == 0:
+            dx = seq[1].x() - p.x()
+            dy = seq[1].y() - p.y()
+        elif i == n - 1:
+            dx = p.x() - seq[i - 1].x()
+            dy = p.y() - seq[i - 1].y()
+        else:
+            dx = seq[i + 1].x() - seq[i - 1].x()
+            dy = seq[i + 1].y() - seq[i - 1].y()
+        ln = math.hypot(dx, dy) or 1.0
+        nx = -dy / ln
+        ny = dx / ln
+        left.append(QPointF(p.x() + nx * hw, p.y() + ny * hw))
+        right.append(QPointF(p.x() - nx * hw, p.y() - ny * hw))
+    path = QPainterPath(left[0])
+    for q in left[1:]:
+        path.lineTo(q)
+    for q in reversed(right):
+        path.lineTo(q)
+    path.closeSubpath()
+    return path
+
+
 def paint_items(painter, items, base=None, dpr=1.0):
     for it in items:
         try:
@@ -157,7 +221,7 @@ def _pen(it):
 def _paint_one(p, it, base, dpr):
     k = it["kind"]
     pts = it["pts"]
-    if not pts and k not in ("watermark",):
+    if not pts and k not in ("watermark", "retype"):
         return
     col = QColor(it["color"])
     col.setAlpha(it.get("alpha", 255))
@@ -202,6 +266,17 @@ def _paint_one(p, it, base, dpr):
             return
         p.setPen(_pen(it))
         p.drawLine(pts[0], pts[-1])
+        return
+
+    if k == "leaf":
+        if len(pts) < 2:
+            return
+        path = _leaf_path(pts, it["w"])
+        if path is None:
+            return
+        p.setPen(Qt.NoPen)
+        p.setBrush(QBrush(col))
+        p.drawPath(path)
         return
 
     if k == "poly":
@@ -272,6 +347,23 @@ def _paint_one(p, it, base, dpr):
         p.drawEllipse(QRectF(center.x() - r, center.y() - r, r * 2, r * 2))
         p.setPen(QPen(QColor(255, 255, 255)))
         p.drawText(QRectF(center.x() - r, center.y() - r, r * 2, r * 2), Qt.AlignCenter, text)
+        note = it.get("extra", {}).get("note") or ""
+        if note:
+            if len(note) > 24:
+                note = note[:23] + "…"
+            f2 = QFont("Microsoft YaHei UI")
+            f2.setPixelSize(max(12, int(size * 0.58)))
+            p.setFont(f2)
+            fm = QFontMetricsF(f2)
+            tw = fm.horizontalAdvance(note)
+            th = fm.height()
+            bx = center.x() + r + 6
+            by = center.y() - th / 2
+            nc = QColor(it.get("extra", {}).get("note_color") or it["color"])
+            nc.setAlpha(it.get("alpha", 255))
+            p.setPen(QPen(nc))
+            p.setBrush(Qt.NoBrush)
+            p.drawText(QRectF(bx, by, tw + 4, th), Qt.AlignLeft | Qt.AlignVCenter, note)
         return
 
     if k == "mosaic":
@@ -285,6 +377,16 @@ def _paint_one(p, it, base, dpr):
         boxes = it.get("extra", {}).get("boxes", [])
         for b in boxes:
             pixelate(p, base, QRectF(b), dpr, MOSAIC_BLOCK)
+        return
+
+    if k == "retype":
+        extra = it.get("extra", {})
+        patch = extra.get("patch")
+        rect = extra.get("rect")
+        if patch is None or rect is None:
+            return
+        p.setRenderHint(QPainter.SmoothPixmapTransform, True)
+        p.drawImage(QRectF(rect), patch)
         return
 
     if k == "watermark":
