@@ -79,7 +79,9 @@ KEY_ACTIONS = [
     ("hotkey_ocr", "识别文字（框选后像网页那样选字复制）"),
     ("hotkey_trans", "屏幕翻译（框选后识别并原位替换译文）"),
     ("hotkey_record", "录屏（开始或停止全屏录制）"),
+    ("hotkey_gif", "GIF 框选录制（框选一块录成动图）"),
     ("hotkey_pin", "贴图（从图片库挑一张贴到屏幕）"),
+    ("hotkey_clear_pin", "清空贴图（关掉屏幕上所有贴图）"),
 ]
 
 
@@ -148,6 +150,7 @@ class SettingsPanel(QWidget):
     saved = Signal()
     closeModeChanged = Signal()
     checkUpdate = Signal()
+    ballToggled = Signal(bool)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -193,6 +196,29 @@ class SettingsPanel(QWidget):
         root.addWidget(bar)
         self.autostart.toggled.connect(self._sync_auto_ui)
         self.refresh_autostart()
+
+        bar2 = QFrame()
+        bar2.setObjectName("AutoBar")
+        hb2 = QHBoxLayout(bar2)
+        hb2.setContentsMargins(14, 9, 12, 9)
+        hb2.setSpacing(12)
+        self.ball = Switch()
+        self.ball.setToolTip("常驻屏幕的快捷球，拖到边缘会吸附成发光线")
+        hb2.addWidget(self.ball, 0, Qt.AlignVCenter)
+        col2 = QVBoxLayout()
+        col2.setSpacing(1)
+        bt = QLabel("悬浮球")
+        bt.setObjectName("AutoTitle")
+        self.ball_desc = QLabel("")
+        self.ball_desc.setObjectName("AutoDesc")
+        col2.addWidget(bt)
+        col2.addWidget(self.ball_desc)
+        hb2.addLayout(col2, 1)
+        root.addWidget(bar2)
+        self.ball.setChecked(bool(CFG.get("ball_enabled", True)))
+        self._sync_ball_ui()
+        self.ball.toggled.connect(self._sync_ball_ui)
+        self.ball.toggled.connect(self._on_ball_toggled)
 
         g_hot = QGroupBox("快捷键")
         hv = QVBoxLayout(g_hot)
@@ -298,6 +324,51 @@ class SettingsPanel(QWidget):
         rb_rec.clicked.connect(self._reset_rec)
         root.addWidget(g_rec)
 
+        g_delay = QGroupBox("延时")
+        f_delay = QFormLayout(g_delay)
+        f_delay.setLabelAlignment(Qt.AlignRight)
+        self.d_shot = NoWheelSpinBox()
+        self.d_shot.setRange(0, 30)
+        self.d_shot.setSuffix(" 秒")
+        self.d_shot.setValue(int(CFG.get("delay_shot", 0) or 0))
+        f_delay.addRow(QLabel("截图延时"), self.d_shot)
+        self.d_rec = NoWheelSpinBox()
+        self.d_rec.setRange(0, 30)
+        self.d_rec.setSuffix(" 秒")
+        self.d_rec.setValue(int(CFG.get("delay_record", 0) or 0))
+        f_delay.addRow(QLabel("录屏延时（框选与全屏共用）"), self.d_rec)
+        self.d_gif = NoWheelSpinBox()
+        self.d_gif.setRange(0, 30)
+        self.d_gif.setSuffix(" 秒")
+        self.d_gif.setValue(int(CFG.get("delay_gif", 0) or 0))
+        f_delay.addRow(QLabel("GIF 延时"), self.d_gif)
+        d_tip = QLabel("填 0 就是不延时；填了延时的话，开始前屏幕正中会显示倒计时")
+        d_tip.setStyleSheet("color:#6f6f7a;font-size:11px;")
+        f_delay.addRow(QLabel(""), d_tip)
+        rb_delay = self._reset_row(f_delay)
+        rb_delay.clicked.connect(self._reset_delay)
+        root.addWidget(g_delay)
+
+        g_gif = QGroupBox("GIF")
+        f_gif = QFormLayout(g_gif)
+        f_gif.setLabelAlignment(Qt.AlignRight)
+        self.gif_fps = NoWheelSpinBox()
+        self.gif_fps.setRange(4, 30)
+        self.gif_fps.setValue(int(CFG.get("gif_fps", 12) or 12))
+        f_gif.addRow(QLabel("帧率"), self.gif_fps)
+        self.gif_width = NoWheelSpinBox()
+        self.gif_width.setRange(160, 1920)
+        self.gif_width.setSingleStep(40)
+        self.gif_width.setSuffix(" 像素")
+        self.gif_width.setValue(int(CFG.get("gif_width", 800) or 800))
+        f_gif.addRow(QLabel("宽度"), self.gif_width)
+        g_tip = QLabel("录 GIF 时框多大都能录，输出按这里的宽度等比缩小，宽度越小文件越小")
+        g_tip.setStyleSheet("color:#6f6f7a;font-size:11px;")
+        f_gif.addRow(QLabel(""), g_tip)
+        rb_gif = self._reset_row(f_gif)
+        rb_gif.clicked.connect(self._reset_gif)
+        root.addWidget(g_gif)
+
         g_win = QGroupBox("窗口")
         f_win = QFormLayout(g_win)
         f_win.setLabelAlignment(Qt.AlignRight)
@@ -367,6 +438,16 @@ class SettingsPanel(QWidget):
         if hasattr(self, "tip"):
             self.tip.setText("开机自启有改动，点右侧「应用」立即生效" if dirty else "")
 
+    def _sync_ball_ui(self, *_):
+        on = self.ball.isChecked()
+        self.ball_desc.setText(
+            "屏幕上会显示悬浮球，按住可拖动，靠近边缘自动吸附" if on else "悬浮球已收起"
+        )
+
+    def _on_ball_toggled(self, on):
+        CFG["ball_enabled"] = bool(on)
+        self.ballToggled.emit(bool(on))
+
     def _apply_autostart(self):
         want = self.autostart.isChecked()
         ok = apply_state(want)
@@ -420,6 +501,17 @@ class SettingsPanel(QWidget):
         self.fps.setValue(int(DEFAULTS["record_fps"]))
         self._hint("录屏")
 
+    def _reset_delay(self):
+        self.d_shot.setValue(int(DEFAULTS["delay_shot"]))
+        self.d_rec.setValue(int(DEFAULTS["delay_record"]))
+        self.d_gif.setValue(int(DEFAULTS["delay_gif"]))
+        self._hint("延时")
+
+    def _reset_gif(self):
+        self.gif_fps.setValue(int(DEFAULTS["gif_fps"]))
+        self.gif_width.setValue(int(DEFAULTS["gif_width"]))
+        self._hint("GIF")
+
     def _reset_win(self):
         self._set_combo_data(self.close_mode, DEFAULTS["close_to_tray"])
         self._hint("窗口")
@@ -432,6 +524,8 @@ class SettingsPanel(QWidget):
         self._reset_hot()
         self._reset_shot()
         self._reset_rec()
+        self._reset_delay()
+        self._reset_gif()
         self._reset_win()
         self._reset_upd()
         self.tip.setText("全部设置已恢复默认值，点保存设置后生效")
@@ -465,6 +559,12 @@ class SettingsPanel(QWidget):
             "ffmpeg_path": self.ffmpeg.text().strip(),
             "record_quality": self.quality.currentData(),
             "record_fps": self.fps.value(),
+            "delay_shot": self.d_shot.value(),
+            "delay_record": self.d_rec.value(),
+            "delay_gif": self.d_gif.value(),
+            "gif_fps": self.gif_fps.value(),
+            "gif_width": self.gif_width.value(),
+            "ball_enabled": self.ball.isChecked(),
             "close_to_tray": bool(self.close_mode.currentData()),
             "auto_update": self.auto_update.isChecked(),
         }
