@@ -1,6 +1,19 @@
 import math
+import time
+
+try:
+    import ctypes
+
+    def _left_down():
+        return bool(ctypes.windll.user32.GetAsyncKeyState(0x01) & 0x8000)
+
+except Exception:
+
+    def _left_down():
+        return True
 
 from PySide6.QtCore import (
+    QEvent,
     QEasingCurve,
     QPoint,
     QPointF,
@@ -14,6 +27,8 @@ from PySide6.QtCore import (
 )
 from PySide6.QtGui import (
     QColor,
+    QCursor,
+    QFont,
     QGuiApplication,
     QLinearGradient,
     QPainter,
@@ -21,7 +36,7 @@ from PySide6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QToolButton, QWidget
+from PySide6.QtWidgets import QGraphicsOpacityEffect, QToolButton, QWidget
 
 from ..config import CFG
 from .icons import make_icon
@@ -29,15 +44,18 @@ from .icons import make_icon
 BALL = 56
 THIN = 10
 LONG = 86
+IDLE = 16
+HALO = 12
+FREE = BALL + HALO * 2
 
 MENU_ITEMS = [
-    ("settings", "settings", "设置"),
-    ("record_region", "record", "录屏框选"),
-    ("collage", "collage", "拼图"),
-    ("gif", "gif", "GIF 框选"),
-    ("translate", "trans", "翻译"),
-    ("shot", "rect", "截图"),
-    ("longshot", "longshot", "截长图"),
+    ("settings", "gear", "设置", "#8b5cf6", "#5b2fd6"),
+    ("record_region", "camera", "录屏框选", "#ff5f7e", "#d92752"),
+    ("collage", "blocks", "拼图", "#ffa62b", "#e07b00"),
+    ("gif", "gif", "GIF 框选", "#22c7b8", "#0a8f84"),
+    ("translate", "trans", "翻译", "#3aa8ff", "#1267d8"),
+    ("shot", "rect", "截图", "#4cd964", "#199a3c"),
+    ("longshot", "longshot", "截长图", "#ffd166", "#d99a00"),
 ]
 
 
@@ -45,7 +63,7 @@ class RadialMenu(QWidget):
     picked = Signal(str)
     gone = Signal()
 
-    def __init__(self, center, side=None, parent=None):
+    def __init__(self, center, base_deg=0.0, parent=None):
         super().__init__(
             parent,
             Qt.FramelessWindowHint
@@ -54,77 +72,157 @@ class RadialMenu(QWidget):
             | Qt.NoDropShadowWindowHint,
         )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WA_DeleteOnClose, True)
-        self.side = side
-        self.radius = 112.0
-        self.t = 0.0
-        self.setFixedSize(300, 300)
-        self.move(center.x() - 150, center.y() - 150)
+        self.closing = False
+        self.pending = None
+        self.center = QPoint(center)
+        self.base = float(base_deg)
+        self.btn = 56
+        self.radius = 96.0
+        n = len(MENU_ITEMS)
+        spread = 224.0
+        step = spread / max(1, n - 1)
+        self.angs = [self.base - spread / 2.0 + i * step for i in range(n)]
+        pts = []
+        for a in self.angs:
+            r = math.radians(a)
+            pts.append(
+                QPoint(
+                    int(round(self.center.x() + self.radius * math.cos(r))),
+                    int(round(self.center.y() + self.radius * math.sin(r))),
+                )
+            )
+        box = QRect(pts[0], pts[0])
+        for q in pts[1:]:
+            box = box.united(QRect(q, q))
+        half = self.btn // 2 + 16
+        box = box.adjusted(-half, -half, half, half)
+        scr = QGuiApplication.screenAt(self.center) or QGuiApplication.primaryScreen()
+        g = scr.availableGeometry() if scr is not None else QRect(0, 0, 1280, 720)
+        if box.width() > g.width():
+            box.setWidth(g.width())
+        if box.height() > g.height():
+            box.setHeight(g.height())
+        if box.left() < g.left():
+            box.moveLeft(g.left())
+        if box.right() > g.right():
+            box.moveRight(g.right())
+        if box.top() < g.top():
+            box.moveTop(g.top())
+        if box.bottom() > g.bottom():
+            box.moveBottom(g.bottom())
+        self.setGeometry(box)
+        self.local = QPointF(self.center.x() - box.left(), self.center.y() - box.top())
         self.btns = []
-        for key, icon, tip in MENU_ITEMS:
+        for key, icon, tip, c1, c2 in MENU_ITEMS:
             b = QToolButton(self)
-            b.setFixedSize(48, 48)
             b.setToolTip(tip)
             b.setCursor(Qt.PointingHandCursor)
-            b.setIcon(make_icon(icon, "#dfe7ff", 24))
-            b.setIconSize(QSize(22, 22))
+            b.setIcon(make_icon(icon, "#ffffff", 34))
+            b.setIconSize(QSize(30, 30))
+            hi1 = QColor(c1).lighter(112).name()
+            hi2 = QColor(c2).lighter(112).name()
             b.setStyleSheet(
-                "QToolButton{background:#1c1c24;border:1px solid rgba(116,156,255,110);"
-                "border-radius:24px;}"
-                "QToolButton:hover{background:#2d6cff;border:1px solid #6d9bff;}"
-                "QToolButton:pressed{background:#1f55d6;}"
+                "QToolButton{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 %s,stop:1 %s);"
+                "border:2px solid rgba(255,255,255,190);border-radius:28px;}"
+                "QToolButton:hover{background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 %s,stop:1 %s);"
+                "border:2px solid #ffffff;}"
+                "QToolButton:pressed{border:2px solid rgba(255,255,255,120);}" % (c1, c2, hi1, hi2)
             )
-            b.clicked.connect(lambda _=False, k=key: self._choose(k))
+            eff = QGraphicsOpacityEffect(b)
+            eff.setOpacity(0.0)
+            b.setGraphicsEffect(eff)
             b.hide()
+            b.clicked.connect(lambda _=False, k=key: self._choose(k))
             self.btns.append(b)
-        n = len(MENU_ITEMS)
-        base = {"l": 0.0, "r": 180.0, "t": 90.0, "b": 270.0}.get(side, 0.0)
-        spread = 236.0 if side else 320.0
-        step = spread / max(1, n - 1)
-        self.angs = [base - spread / 2.0 + i * step for i in range(n)]
-        self.anim = QVariantAnimation(self)
-        self.anim.setDuration(300)
-        self.anim.setStartValue(0.0)
-        self.anim.setEndValue(1.0)
-        self.anim.setEasingCurve(QEasingCurve.OutBack)
-        self.anim.valueChanged.connect(self._on_anim)
-        self.anim.finished.connect(self._after)
+        self.timer = QTimer(self)
+        self.timer.setInterval(15)
+        self.timer.timeout.connect(self._tick)
+        self.started = 0.0
+        self.opening = True
+        self.dur = 0.46
+        self.t = 0.0
 
     def popup(self):
-        self.setWindowOpacity(0.0)
         self.show()
         self.raise_()
-        self.anim.start()
+        self.activateWindow()
+        self.opening = True
+        self.closing = False
+        self.started = time.monotonic()
+        self.t = 0.0
+        self.timer.start()
 
-    def _on_anim(self, v):
-        self.t = float(v)
-        self.setWindowOpacity(max(0.0, min(1.0, self.t)))
-        c = QPointF(self.width() / 2.0, self.height() / 2.0)
-        r = self.radius * max(0.0, min(1.35, self.t))
-        for b, a in zip(self.btns, self.angs):
-            rad = math.radians(a)
-            x = c.x() + r * math.cos(rad) - b.width() / 2.0
-            y = c.y() + r * math.sin(rad) - b.height() / 2.0
-            b.move(int(x), int(y))
-            b.setVisible(self.t > 0.2)
-        self.update()
-
-    def _after(self):
-        if self.t < 0.5:
-            self.close()
+    def retract(self):
+        if self.closing:
+            return
+        self.closing = True
+        self.opening = False
+        self.started = time.monotonic()
+        self.dur = 0.32
+        self.t = 1.0
+        self.timer.start()
 
     def _choose(self, key):
-        self.picked.emit(key)
-        self.close()
+        if self.closing:
+            return
+        self.pending = key
+        self.retract()
+
+    def _tick(self):
+        el = time.monotonic() - self.started
+        prog = min(1.0, el / self.dur)
+        self.t = prog if self.opening else 1.0 - prog
+        n = len(self.btns)
+        for i, b in enumerate(self.btns):
+            delay = (n - 1 - i) * 0.018 if not self.opening else i * 0.026
+            span = max(0.35, 1.0 - (n - 1) * 0.026)
+            raw = (prog - delay) / span
+            raw = max(0.0, min(1.0, raw))
+            if not self.opening:
+                raw = 1.0 - raw
+            if raw <= 0.0:
+                p = 0.0
+            elif raw >= 1.0:
+                p = 1.0
+            else:
+                p = 1.0 - (1.0 - raw) ** 2.4
+            ang = math.radians(self.angs[i] + (1.0 - raw) * 78.0)
+            r = self.radius * p
+            x = self.local.x() + r * math.cos(ang)
+            y = self.local.y() + r * math.sin(ang)
+            size = int(self.btn * (0.45 + 0.55 * p))
+            size = max(10, size)
+            b.resize(size, size)
+            b.move(int(x - size / 2), int(y - size / 2))
+            b.setVisible(raw > 0.03)
+            eff = b.graphicsEffect()
+            if eff is not None:
+                eff.setOpacity(min(1.0, raw * 2.2))
+        self.update()
+        if prog >= 1.0:
+            self.timer.stop()
+            if not self.opening:
+                key = self.pending
+                self.pending = None
+                self.close()
+                if key:
+                    QTimer.singleShot(10, lambda: self.picked.emit(key))
 
     def mousePressEvent(self, e):
-        self.close()
+        self.retract()
 
     def keyPressEvent(self, e):
         if e.key() == Qt.Key_Escape:
-            self.close()
+            self.retract()
         else:
             super().keyPressEvent(e)
+
+    def changeEvent(self, e):
+        if e.type() == QEvent.WindowDeactivate and not self.closing:
+            self.retract()
+        super().changeEvent(e)
 
     def closeEvent(self, e):
         self.gone.emit()
@@ -143,6 +241,7 @@ class FloatingBall(QWidget):
             | Qt.NoDropShadowWindowHint,
         )
         self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setAttribute(Qt.WA_NoSystemBackground, True)
         self.setAttribute(Qt.WA_ShowWithoutActivating, True)
         self.setWindowTitle("悬浮球")
         self.setCursor(Qt.PointingHandCursor)
@@ -156,14 +255,21 @@ class FloatingBall(QWidget):
         self.menu = None
         self._press_gp = QPoint()
         self._press_off = QPoint()
+        self._swallow = False
         self._target = 1.0
-        self.icon = make_icon("rect", "#ffffff", 22).pixmap(22, 22)
         self.anim = QVariantAnimation(self)
         self.anim.valueChanged.connect(self._on_anim)
         self.anim.finished.connect(self._on_anim_done)
         self.sway = QTimer(self)
         self.sway.setInterval(45)
         self.sway.timeout.connect(self._sway_tick)
+        self.out_timer = QTimer(self)
+        self.out_timer.setSingleShot(True)
+        self.out_timer.setInterval(170)
+        self.out_timer.timeout.connect(self._check_hover)
+        self.dragwatch = QTimer(self)
+        self.dragwatch.setInterval(25)
+        self.dragwatch.timeout.connect(self._watch_release)
         self._restore()
 
     def _screen_geo(self):
@@ -177,24 +283,24 @@ class FloatingBall(QWidget):
         side = CFG.get("ball_side") or ""
         if side in ("l", "r", "t", "b"):
             c = int(CFG.get("ball_center") or 0)
-            limit = (g.bottom() - LONG) if side in ("l", "r") else (g.right() - LONG)
             lo = (g.top() if side in ("l", "r") else g.left()) + 8
+            hi = (g.bottom() - LONG) if side in ("l", "r") else (g.right() - LONG)
             if c <= 0:
                 c = (g.top() + g.height() // 2) if side in ("l", "r") else (g.left() + g.width() // 2)
-            self.center_pos = max(lo, min(limit - 8, c))
+            self.center_pos = max(lo, min(hi - 8, c))
             self.dock(side, self.center_pos)
             return
         pos = CFG.get("ball_pos") or None
         try:
             x, y = int(pos[0]), int(pos[1])
         except Exception:
-            x = g.right() - BALL - 40
-            y = g.top() + 120
-        x = max(g.left(), min(g.right() - BALL, x))
-        y = max(g.top(), min(g.bottom() - BALL, y))
+            x = g.right() - FREE - 28
+            y = g.top() + 112
+        x = max(g.left(), min(g.right() - FREE + 1, x))
+        y = max(g.top(), min(g.bottom() - FREE + 1, y))
         self.side = None
         self.peek = 1.0
-        self.setGeometry(QRect(x, y, BALL, BALL))
+        self.setGeometry(QRect(x, y, FREE, FREE))
 
     def _strip_rect(self):
         g = self._screen_geo()
@@ -213,36 +319,53 @@ class FloatingBall(QWidget):
             return QRect(x, g.bottom() - THIN + 1, LONG, THIN)
         return QRect(self.x(), self.y(), BALL, BALL)
 
+    def _idle_rect(self):
+        g = self._screen_geo()
+        c = self.center_pos
+        if self.side == "l":
+            y = max(g.top() + 6, min(g.bottom() - LONG - 6, c - LONG // 2))
+            return QRect(g.left(), y - 5, IDLE, LONG + 10)
+        if self.side == "r":
+            y = max(g.top() + 6, min(g.bottom() - LONG - 6, c - LONG // 2))
+            return QRect(g.right() - IDLE + 1, y - 5, IDLE, LONG + 10)
+        if self.side == "t":
+            x = max(g.left() + 6, min(g.right() - LONG - 6, c - LONG // 2))
+            return QRect(x - 5, g.top(), LONG + 10, IDLE)
+        if self.side == "b":
+            x = max(g.left() + 6, min(g.right() - LONG - 6, c - LONG // 2))
+            return QRect(x - 5, g.bottom() - IDLE + 1, LONG + 10, IDLE)
+        return QRect(self.x(), self.y(), BALL, BALL)
+
     def _win_screen_rect(self):
         g = self._screen_geo()
         c = self.center_pos
         if self.side == "l":
-            return QRect(g.left(), c - 47, 90, 94)
+            return QRect(g.left(), c - 52, 94, 104)
         if self.side == "r":
-            return QRect(g.right() - 89, c - 47, 90, 94)
+            return QRect(g.right() - 93, c - 52, 94, 104)
         if self.side == "t":
-            return QRect(c - 60, g.top(), 120, 118)
+            return QRect(c - 62, g.top(), 124, 126)
         if self.side == "b":
-            return QRect(c - 64, g.bottom() - 142, 128, 143)
+            return QRect(c - 66, g.bottom() - 153, 132, 154)
         return QRect(self.x(), self.y(), BALL, BALL)
 
     def _ball_screen_rect(self):
         g = self._screen_geo()
         c = self.center_pos
         if self.side == "l":
-            dx = int(-62 * (1.0 - self.peek))
-            return QRect(g.left() + 10 + dx, c - 28, BALL, BALL)
+            dx = int(-66 * (1.0 - self.peek))
+            return QRect(g.left() + 13 + dx, c - 28, BALL, BALL)
         if self.side == "r":
-            dx = int(62 * (1.0 - self.peek))
-            return QRect(g.right() - 66 + dx, c - 28, BALL, BALL)
+            dx = int(66 * (1.0 - self.peek))
+            return QRect(g.right() - 69 + dx, c - 28, BALL, BALL)
         if self.side == "t":
-            dy = int(-60 * (1.0 - self.peek))
-            sway = int(9 * math.sin(self.phase) * self.peek)
-            return QRect(c - 28 + sway, g.top() + 54 + dy, BALL, BALL)
+            dy = int(-64 * (1.0 - self.peek))
+            sway = int(10 * math.sin(self.phase) * self.peek)
+            return QRect(c - 28 + sway, g.top() + 60 + dy, BALL, BALL)
         if self.side == "b":
-            dy = int(64 * (1.0 - self.peek))
-            return QRect(c - 28, g.bottom() - 91 + dy, BALL, BALL)
-        return QRect(self.x(), self.y(), BALL, BALL)
+            dy = int(66 * (1.0 - self.peek))
+            return QRect(c - 28, g.bottom() - 98 + dy, BALL, BALL)
+        return QRect(self.x() + HALO, self.y() + HALO, BALL, BALL)
 
     def dock(self, side, center=None):
         self.side = side
@@ -251,7 +374,8 @@ class FloatingBall(QWidget):
         self.sway.stop()
         self.phase = 0.0
         self.peek = 0.0
-        self.setGeometry(self._strip_rect())
+        self.hover = False
+        self.setGeometry(self._idle_rect())
         CFG.update({"ball_side": side, "ball_center": self.center_pos, "ball_pos": None})
         self.update()
 
@@ -260,7 +384,12 @@ class FloatingBall(QWidget):
         self.side = None
         self.peek = 1.0
         self.sway.stop()
-        self.setGeometry(QRect(r.x(), r.y(), BALL, BALL))
+        self.out_timer.stop()
+        self.hover = False
+        g = self._screen_geo()
+        x = max(g.left(), min(g.right() - FREE + 1, r.x() - HALO))
+        y = max(g.top(), min(g.bottom() - FREE + 1, r.y() - HALO))
+        self.setGeometry(QRect(x, y, FREE, FREE))
         CFG.update({"ball_side": "", "ball_pos": [self.x(), self.y()]})
         self.update()
 
@@ -272,8 +401,8 @@ class FloatingBall(QWidget):
             self.anim.setDuration(520)
             self.anim.setEasingCurve(QEasingCurve.OutBounce)
         elif self.side == "b" and target >= 1.0:
-            self.anim.setDuration(420)
-            self.anim.setEasingCurve(QEasingCurve.OutBack)
+            self.anim.setDuration(430)
+            self.anim.setEasingCurve(QEasingCurve.OutQuart)
         else:
             self.anim.setEasingCurve(QEasingCurve.OutCubic)
         self.anim.setStartValue(float(self.peek))
@@ -286,21 +415,23 @@ class FloatingBall(QWidget):
 
     def _on_anim_done(self):
         if self._target <= 0.001:
-            self.hover = False
             self.sway.stop()
-            self.setGeometry(self._strip_rect())
+            self.setGeometry(self._idle_rect())
             self.update()
         elif self.side == "t":
             self.sway.start()
 
     def _sway_tick(self):
-        self.phase += 0.28
+        self.phase += 0.26
         if self.phase > 60.0:
             self.phase = 0.0
         self.update()
 
     def _peek_on(self):
-        if not self.side or self.hover or self.dragging:
+        if not self.side or self.dragging or self.menu is not None:
+            return
+        self.out_timer.stop()
+        if self.hover and self._target >= 1.0:
             return
         self.hover = True
         self.setGeometry(self._win_screen_rect())
@@ -308,17 +439,31 @@ class FloatingBall(QWidget):
         self.raise_()
 
     def _peek_off(self):
-        if not self.side or self.dragging:
+        if not self.side or self.dragging or self.menu is not None:
+            return
+        self.out_timer.stop()
+        if not self.hover:
             return
         self.hover = False
         self.sway.stop()
         self._animate_to(0.0)
 
+    def _check_hover(self):
+        if not self.side or self.dragging or self.menu is not None:
+            return
+        if self.rect().contains(self.mapFromGlobal(QCursor.pos())):
+            return
+        self._peek_off()
+
     def enterEvent(self, e):
+        self.out_timer.stop()
         self._peek_on()
 
     def leaveEvent(self, e):
-        self._peek_off()
+        if self.anim.state() == QVariantAnimation.Running and self._target >= 1.0:
+            self.out_timer.start()
+            return
+        self.out_timer.start()
 
     def mousePressEvent(self, e):
         if e.button() != Qt.LeftButton:
@@ -326,57 +471,120 @@ class FloatingBall(QWidget):
         self.dragging = True
         self.moved = False
         self.sway.stop()
-        self._press_gp = e.globalPosition().toPoint()
-        self._press_off = self._press_gp - self.frameGeometry().topLeft()
+        self.out_timer.stop()
+        self._swallow = self.menu is not None
         self._close_menu()
+        self._press_gp = e.globalPosition().toPoint()
+        if self.side:
+            self.peek = 1.0
+            self.hover = True
+            self.sway.stop()
+            self.setGeometry(self._win_screen_rect())
+        self._press_off = self._press_gp - self.frameGeometry().topLeft()
+        self.dragwatch.start()
+        self.update()
+
+    def _pop_free(self):
+        r = self._ball_screen_rect()
+        self.side = None
+        self.peek = 1.0
+        self.hover = False
+        g = self._screen_geo()
+        x = max(g.left(), min(g.right() - FREE + 1, r.x() - HALO))
+        y = max(g.top(), min(g.bottom() - FREE + 1, r.y() - HALO))
+        self.setGeometry(QRect(x, y, FREE, FREE))
+        self._press_off = self._press_gp - self.frameGeometry().topLeft()
 
     def mouseMoveEvent(self, e):
         if not self.dragging:
             return
         gp = e.globalPosition().toPoint()
         if (gp - self._press_gp).manhattanLength() > 4:
+            if not self.moved and self.side:
+                self._pop_free()
             self.moved = True
-        if self.moved:
-            if self.side:
-                self.peek = 1.0
-            self.move(gp - self._press_off)
+        self.move(gp - self._press_off)
 
     def mouseReleaseEvent(self, e):
         if e.button() != Qt.LeftButton:
             return
+        self._finish_drag()
+
+    def _finish_drag(self):
+        if not self.dragging:
+            return
         self.dragging = False
+        self.dragwatch.stop()
+        if self._swallow:
+            self._swallow = False
+            if not self.moved:
+                return
         if self.moved:
             self._after_drag()
             return
         self._toggle_menu()
 
+    def _watch_release(self):
+        if not self.dragging:
+            self.dragwatch.stop()
+            return
+        if _left_down():
+            return
+        self._finish_drag()
+
     def _after_drag(self):
         g = self._screen_geo()
-        c = self.frameGeometry().center()
+        x = max(g.left(), min(g.right() - self.width() + 1, self.x()))
+        y = max(g.top(), min(g.bottom() - self.height() + 1, self.y()))
+        if x != self.x() or y != self.y():
+            self.move(x, y)
+        c = self._ball_screen_rect().center()
         cands = [
             (c.x() - g.left(), "l"),
             (g.right() + 1 - c.x(), "r"),
             (c.y() - g.top(), "t"),
             (g.bottom() + 1 - c.y(), "b"),
         ]
-        cands.sort(key=lambda x: x[0])
+        cands.sort(key=lambda v: v[0])
         dist, side = cands[0]
-        if dist < 88:
+        if dist <= 34:
             center = c.x() if side in ("t", "b") else c.y()
             self.peek = 1.0
             self.dock(side, center)
             return
-        self.undock()
+        CFG["ball_side"] = ""
+        CFG["ball_pos"] = [self.x(), self.y()]
+        self.update()
+
+    def _menu_base_deg(self):
+        if self.side == "l":
+            return 0.0
+        if self.side == "r":
+            return 180.0
+        if self.side == "t":
+            return 90.0
+        if self.side == "b":
+            return 270.0
+        g = self._screen_geo()
+        c = self._ball_screen_rect().center()
+        dy = (g.center().y() - c.y()) or 1
+        dx = (g.center().x() - c.x()) or 1
+        return math.degrees(math.atan2(dy, dx))
 
     def _toggle_menu(self):
         if self.menu is not None:
             self._close_menu()
             return
         rect = self._ball_screen_rect()
-        m = RadialMenu(rect.center(), self.side)
+        m = RadialMenu(rect.center(), self._menu_base_deg())
         m.picked.connect(self._on_pick)
         m.gone.connect(self._menu_gone)
         self.menu = m
+        if self.side:
+            self.setGeometry(self._win_screen_rect())
+            self.hover = True
+            self.peek = max(self.peek, 0.999)
+            self.update()
         m.popup()
 
     def _on_pick(self, key):
@@ -384,6 +592,8 @@ class FloatingBall(QWidget):
 
     def _menu_gone(self):
         self.menu = None
+        if self.side:
+            self._peek_off()
 
     def _close_menu(self):
         m = self.menu
@@ -391,108 +601,184 @@ class FloatingBall(QWidget):
         if m is None:
             return
         try:
-            m.close()
+            m.retract()
         except RuntimeError:
             pass
 
     def paintEvent(self, e):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
+        p.setCompositionMode(QPainter.CompositionMode_Source)
+        p.fillRect(self.rect(), Qt.transparent)
+        p.setCompositionMode(QPainter.CompositionMode_SourceOver)
+        p.fillRect(self.rect(), QColor(0, 0, 0, 1))
         pos = self.pos()
-        ball = self._ball_screen_rect().translated(-pos)
         if self.side:
             strip = self._strip_rect().translated(-pos)
-            alpha = max(0.0, 1.0 - self.peek * 1.7)
+            ball = self._ball_screen_rect().translated(-pos)
+            alpha = max(0.0, 1.0 - self.peek * 1.55)
             if alpha > 0.02:
                 self._paint_strip(p, strip, alpha)
-            if self.side == "t" and self.peek > 0.05:
-                p.setPen(QPen(QColor(150, 190, 255, int(210 * self.peek)), 2))
-                p.drawLine(
-                    QPointF(strip.center().x(), strip.center().y()),
-                    QPointF(ball.center().x(), ball.top() + 6),
-                )
-            if self.side == "b" and self.peek > 0.05:
-                self._paint_base(p, strip, ball)
-        self._paint_ball(p, ball, 1.0 if not self.side else max(0.0, min(1.0, self.peek * 1.15)))
+            if self.peek > 0.04:
+                if self.side == "t":
+                    p.setPen(QPen(QColor(150, 210, 255, int(215 * self.peek)), 2.4))
+                    p.drawLine(
+                        QPointF(strip.center().x(), strip.center().y()),
+                        QPointF(ball.center().x(), ball.top() + 8),
+                    )
+                if self.side == "b":
+                    self._paint_base(p, strip, ball)
+            self._paint_ball(p, ball, min(1.0, self.peek * 1.2))
+        else:
+            self._paint_ball(p, QRect(HALO, HALO, BALL, BALL), 1.0)
         p.end()
 
     def _paint_strip(self, p, r, alpha):
         p.setOpacity(alpha)
         horizontal = r.width() > r.height()
         if horizontal:
-            glow = QLinearGradient(QPointF(r.left(), r.top()), QPointF(r.right(), r.top()))
+            grad = QLinearGradient(QPointF(r.left(), 0), QPointF(r.right(), 0))
         else:
-            glow = QLinearGradient(QPointF(r.left(), r.top()), QPointF(r.left(), r.bottom()))
-        glow.setColorAt(0.0, QColor(120, 170, 255, 0))
-        glow.setColorAt(0.45, QColor(140, 190, 255, 150))
-        glow.setColorAt(0.5, QColor(236, 245, 255, 255))
-        glow.setColorAt(0.55, QColor(140, 190, 255, 150))
-        glow.setColorAt(1.0, QColor(120, 170, 255, 0))
+            grad = QLinearGradient(QPointF(0, r.top()), QPointF(0, r.bottom()))
+        a = 255
+        grad.setColorAt(0.0, QColor(34, 211, 238, a))
+        grad.setColorAt(0.28, QColor(77, 124, 255, a))
+        grad.setColorAt(0.52, QColor(168, 85, 247, a))
+        grad.setColorAt(0.76, QColor(255, 77, 157, a))
+        grad.setColorAt(1.0, QColor(255, 209, 102, a))
         p.setPen(Qt.NoPen)
-        p.setBrush(glow)
-        p.drawRoundedRect(QRectF(r), 5.0, 5.0)
-        core = r.adjusted(3, 3, -3, -3) if horizontal else r.adjusted(3, 3, -3, -3)
-        p.setBrush(QColor(245, 250, 255, 235))
-        p.drawRoundedRect(QRectF(core), 2.0, 2.0)
+        p.setBrush(grad)
+        p.drawRoundedRect(QRectF(r).adjusted(-2, -2, 2, 2), 7.0, 7.0)
+        p.setOpacity(alpha * 0.55)
+        p.drawRoundedRect(QRectF(r).adjusted(-5, -5, 5, 5), 9.0, 9.0)
+        p.setOpacity(alpha)
+        p.setBrush(QColor(255, 255, 255, 225))
+        p.drawRoundedRect(QRectF(r).adjusted(3, 3, -3, -3), 2.5, 2.5)
         p.setOpacity(1.0)
 
     def _paint_base(self, p, strip, ball):
         a = max(0.0, min(1.0, self.peek))
-        top = QRectF(
-            ball.left() - 6,
-            ball.bottom() - 10,
-            ball.width() + 12,
-            16,
-        )
-        bottom = QRectF(strip.left() + 6, strip.top() - 2, strip.width() - 12, 10)
-        grad = QLinearGradient(QPointF(top.center()), QPointF(bottom.center()))
-        grad.setColorAt(0.0, QColor(120, 175, 255, int(215 * a)))
-        grad.setColorAt(0.55, QColor(52, 104, 220, int(210 * a)))
-        grad.setColorAt(1.0, QColor(18, 34, 86, int(200 * a)))
-        path = QPainterPath()
-        path.moveTo(top.left(), top.center().y())
-        path.lineTo(top.right(), top.center().y())
-        path.lineTo(bottom.right(), bottom.center().y())
-        path.lineTo(bottom.left(), bottom.center().y())
-        path.closeSubpath()
+        if a <= 0.03:
+            return
+        cx = ball.center().x()
+        topw = max(24.0, ball.width() * 0.66)
+        botw = min(strip.width() + 26.0, 104.0)
+        top_y = ball.bottom() - 5
+        bot_y = strip.top() - 1
+        mid_y = (top_y + bot_y) / 2.0
+        p.setOpacity(a)
+        for dx, col in ((-30, QColor(0, 229, 255)), (30, QColor(255, 77, 210)), (0, QColor(255, 209, 102))):
+            glow = QRadialGradient(QPointF(cx + dx, mid_y), 48)
+            glow.setColorAt(0.0, QColor(col.red(), col.green(), col.blue(), 120))
+            glow.setColorAt(0.6, QColor(col.red(), col.green(), col.blue(), 60))
+            glow.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(QPointF(cx + dx, mid_y), 48, 36)
+        body = QPainterPath()
+        body.moveTo(cx - topw / 2.0, top_y)
+        body.lineTo(cx + topw / 2.0, top_y)
+        body.lineTo(cx + botw / 2.0, bot_y)
+        body.lineTo(cx - botw / 2.0, bot_y)
+        body.closeSubpath()
+        grad = QLinearGradient(QPointF(0, top_y), QPointF(0, bot_y))
+        grad.setColorAt(0.0, QColor(186, 214, 255))
+        grad.setColorAt(0.28, QColor(96, 152, 255))
+        grad.setColorAt(0.62, QColor(58, 82, 210))
+        grad.setColorAt(1.0, QColor(18, 26, 78))
         p.setPen(Qt.NoPen)
         p.setBrush(grad)
-        p.drawPath(path)
-        p.setPen(QPen(QColor(180, 212, 255, int(200 * a)), 1.4))
-        p.drawLine(QPointF(top.left(), top.center().y()), QPointF(top.right(), top.center().y()))
-        p.drawLine(QPointF(top.left(), top.center().y()), QPointF(bottom.left(), bottom.center().y()))
-        p.drawLine(QPointF(top.right(), top.center().y()), QPointF(bottom.right(), bottom.center().y()))
+        p.drawPath(body)
+        left = QPainterPath()
+        left.moveTo(cx - topw / 2.0, top_y)
+        left.lineTo(cx - botw / 2.0, bot_y)
+        left.lineTo(cx - botw / 2.0 + 8, bot_y)
+        left.lineTo(cx - topw / 2.0 + 6, top_y)
+        left.closeSubpath()
+        lg = QLinearGradient(QPointF(0, top_y), QPointF(0, bot_y))
+        lg.setColorAt(0.0, QColor(120, 170, 255, 210))
+        lg.setColorAt(1.0, QColor(8, 12, 40, 235))
+        p.setBrush(lg)
+        p.drawPath(left)
+        right = QPainterPath()
+        right.moveTo(cx + topw / 2.0, top_y)
+        right.lineTo(cx + botw / 2.0, bot_y)
+        right.lineTo(cx + botw / 2.0 - 8, bot_y)
+        right.lineTo(cx + topw / 2.0 - 6, top_y)
+        right.closeSubpath()
+        p.setBrush(lg)
+        p.drawPath(right)
+        top = QRectF(cx - topw / 2.0, top_y - 6.0, topw, 12.0)
+        tg = QLinearGradient(QPointF(0, top.top()), QPointF(0, top.bottom()))
+        tg.setColorAt(0.0, QColor(238, 248, 255))
+        tg.setColorAt(1.0, QColor(126, 178, 255))
+        p.setBrush(tg)
+        p.drawEllipse(top)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(255, 255, 255, 210), 1.3))
+        p.drawEllipse(top)
+        p.setPen(QPen(QColor(255, 255, 255, 80), 1.0))
+        for k in (-0.3, 0.0, 0.3):
+            p.drawLine(
+                QPointF(cx + topw * k * 0.72, top_y + 5),
+                QPointF(cx + botw * k * 0.92, bot_y - 2),
+            )
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(255, 255, 255, 60))
+        p.drawRoundedRect(QRectF(cx - botw / 2.0 + 2, bot_y - 4, botw - 4, 5), 2.0, 2.0)
+        p.setOpacity(1.0)
 
     def _paint_ball(self, p, r, alpha):
         if alpha <= 0.02:
             return
         p.setOpacity(alpha)
         rect = QRectF(r)
-        glow = QRadialGradient(rect.center(), rect.width() * 0.86)
-        glow.setColorAt(0.66, QColor(94, 152, 255, 70))
-        glow.setColorAt(0.86, QColor(94, 152, 255, 26))
-        glow.setColorAt(1.0, QColor(94, 152, 255, 0))
-        p.setPen(Qt.NoPen)
-        p.setBrush(glow)
-        p.drawEllipse(rect.adjusted(-9, -9, 9, 9))
+        c = rect.center()
+        w = float(self.width())
+        h = float(self.height())
+        avail = max(6.0, min(c.x(), w - c.x(), c.y(), h - c.y()) - 1.0)
+        for col, rr in (
+            (QColor(0, 229, 255), 0.95),
+            (QColor(168, 85, 247), 0.82),
+        ):
+            rad = min(rect.width() * rr, avail)
+            glow = QRadialGradient(c, rad)
+            glow.setColorAt(0.62, QColor(col.red(), col.green(), col.blue(), 70))
+            glow.setColorAt(0.85, QColor(col.red(), col.green(), col.blue(), 26))
+            glow.setColorAt(1.0, QColor(col.red(), col.green(), col.blue(), 0))
+            p.setPen(Qt.NoPen)
+            p.setBrush(glow)
+            p.drawEllipse(c, rad, rad)
         sphere = QRadialGradient(
-            QPointF(rect.center().x() - rect.width() * 0.16, rect.center().y() - rect.height() * 0.22),
-            rect.width() * 0.92,
+            QPointF(c.x() - rect.width() * 0.16, c.y() - rect.height() * 0.22),
+            rect.width() * 0.98,
         )
-        sphere.setColorAt(0.0, QColor(112, 170, 255))
-        sphere.setColorAt(0.45, QColor(48, 108, 248))
-        sphere.setColorAt(1.0, QColor(16, 40, 118))
+        sphere.setColorAt(0.0, QColor(232, 248, 255))
+        sphere.setColorAt(0.24, QColor(86, 200, 255))
+        sphere.setColorAt(0.52, QColor(96, 108, 255))
+        sphere.setColorAt(0.78, QColor(178, 76, 255))
+        sphere.setColorAt(1.0, QColor(84, 26, 158))
+        p.setPen(Qt.NoPen)
         p.setBrush(sphere)
         p.drawEllipse(rect)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(255, 255, 255, 165), 1.6))
+        p.setPen(QPen(QColor(255, 255, 255, 190), 1.8))
         p.drawEllipse(rect.adjusted(1.2, 1.2, -1.2, -1.2))
-        p.setPen(QPen(QColor(255, 255, 255, 60), 1.0))
-        p.drawEllipse(rect.adjusted(5, 5, -5, -5))
-        pm = self.icon
-        p.drawPixmap(
-            int(rect.center().x() - pm.width() / 2),
-            int(rect.center().y() - pm.height() / 2),
-            pm,
-        )
+        p.setPen(QPen(QColor(255, 255, 255, 90), 1.0))
+        p.drawEllipse(rect.adjusted(5.5, 5.5, -5.5, -5.5))
+        f = QFont("Segoe UI")
+        f.setPixelSize(24)
+        f.setBold(True)
+        p.setFont(f)
+        box = QRectF(rect)
+        p.setPen(QColor(12, 16, 52, 120))
+        p.drawText(box.adjusted(1.2, 1.8, 1.2, 1.8), Qt.AlignCenter, "Pd")
+        p.setPen(QColor(255, 255, 255, 248))
+        p.drawText(box, Qt.AlignCenter, "Pd")
         p.setOpacity(1.0)
+
+    def closeEvent(self, e):
+        self._close_menu()
+        self.sway.stop()
+        self.out_timer.stop()
+        super().closeEvent(e)
