@@ -193,6 +193,94 @@ class UpdateDialog(QWidget):
         self.activateWindow()
 
 
+class CheckDialog(QWidget):
+    dismissed = Signal()
+
+    def __init__(self, version, parent=None):
+        super().__init__(None)
+        self.setWindowFlags(Qt.FramelessWindowHint | Qt.Window | Qt.WindowStaysOnTopHint)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.setFixedWidth(420)
+        self.setWindowIcon(make_app_icon())
+        self.setStyleSheet(PANEL_QSS)
+
+        card = QFrame()
+        card.setObjectName("UpdCard")
+        card.setAttribute(Qt.WA_StyledBackground, True)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.addWidget(card)
+        lay = QVBoxLayout(card)
+        lay.setContentsMargins(20, 16, 16, 16)
+        lay.setSpacing(10)
+
+        head = QHBoxLayout()
+        icon = QLabel()
+        icon.setPixmap(make_app_icon().pixmap(QSize(22, 22)))
+        head.addWidget(icon)
+        self.title = QLabel("检查更新")
+        self.title.setObjectName("UpdTitle")
+        head.addWidget(self.title)
+        head.addStretch(1)
+        close = QPushButton("✕")
+        close.setObjectName("UpdClose")
+        close.setFixedSize(QSize(26, 26))
+        close.setCursor(Qt.PointingHandCursor)
+        close.clicked.connect(self._close)
+        head.addWidget(close)
+        lay.addLayout(head)
+
+        self.sub = QLabel("当前版本 v%s" % version)
+        self.sub.setObjectName("UpdSub")
+        lay.addWidget(self.sub)
+
+        self.body = QLabel("正在检查更新…")
+        self.body.setObjectName("UpdSub")
+        self.body.setMinimumHeight(46)
+        self.body.setWordWrap(True)
+        lay.addWidget(self.body)
+
+        foot = QHBoxLayout()
+        foot.addStretch(1)
+        self.btn = QPushButton("关闭")
+        self.btn.setObjectName("Primary")
+        self.btn.clicked.connect(self._close)
+        self.btn.hide()
+        foot.addWidget(self.btn)
+        lay.addLayout(foot)
+
+    def set_state(self, title, body, button="知道了"):
+        self.title.setText(title)
+        self.body.setText(body)
+        self.btn.setText(button)
+        self.btn.show()
+        self.adjustSize()
+        self.raise_()
+        self.activateWindow()
+
+    def _close(self):
+        self.hide()
+        self.dismissed.emit()
+        self.deleteLater()
+
+    def show_center(self, host=None):
+        self.adjustSize()
+        scr = QGuiApplication.primaryScreen().availableGeometry()
+        if host is not None and host.isVisible():
+            g = host.frameGeometry()
+            x = g.center().x() - self.width() // 2
+            y = g.center().y() - self.height() // 2
+        else:
+            x = scr.center().x() - self.width() // 2
+            y = scr.center().y() - self.height() // 2
+        x = max(scr.left() + 8, min(x, scr.right() - self.width() - 8))
+        y = max(scr.top() + 8, min(y, scr.bottom() - self.height() - 8))
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
+
 class UpdateToast(QWidget):
     clicked = Signal()
 

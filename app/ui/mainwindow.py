@@ -24,7 +24,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..config import APP_TITLE, CFG
+from ..config import APP_TITLE, APP_VERSION, CFG
 from .appicon import make_app_icon
 from .icons import make_icon
 from .settings import SettingsPanel
@@ -176,7 +176,15 @@ b { color:#eaeaef; }
 <li><b>导出</b>：点导出，按画布尺寸输出一张图片到保存目录。</li>
 </ul>
 
-<h3>九、托盘与关闭</h3>
+<h3>九、在线更新</h3>
+<ul>
+<li>主界面「功能」页右上角显示当前版本号，右边就是「检查更新」按钮，点一下立刻弹出检查面板，检查结果直接写在面板里。</li>
+<li>检查到新版本会列出这次改了什么，点「立即更新」自动下载并替换成新版本，更新完自动重启。</li>
+<li>放在托盘里的时候检查到新版本，只在屏幕右下角弹一条提示，不打扰当前工作，更新在后台做完就回托盘。</li>
+<li>托盘右键菜单里也有「检查更新」。</li>
+</ul>
+
+<h3>十、托盘与关闭</h3>
 <ul>
 <li>关掉主窗口后默认只是隐藏到托盘，程序还在后台运行，功能随时可用。</li>
 <li>单击托盘图标可以重新打开主界面，右键是完整的功能菜单。</li>
@@ -185,7 +193,7 @@ b { color:#eaeaef; }
 <li>程序同一时间只跑一个，重复打开会把已经在跑的窗口叫出来。</li>
 </ul>
 
-<h3>十、设置</h3>
+<h3>十一、设置</h3>
 <ul>
 <li><b>开机自启</b>：设置页最上面单独一条。打开开关后点右侧的「应用」立即写进系统，开机时只在托盘里运行，不弹主界面，功能照常可用；关掉同理。</li>
 <li><b>截图</b>：保存目录、图片格式、是否自动识别窗口、放大镜开关与倍数、自动清理保留数量、水印文字、保存后是否同时复制。</li>
@@ -194,7 +202,7 @@ b { color:#eaeaef; }
 <li>每个分区右下角有「恢复默认」，底部的「全部恢复默认」一次性把整页恢复，改完点「保存设置」生效。</li>
 </ul>
 
-<h3>十一、文件都在哪</h3>
+<h3>十二、文件都在哪</h3>
 <ul>
 <li>截图默认保存在 图片/Pd²Q摄 文件夹，录屏默认保存在 视频/Pd²Q摄 文件夹，都可以在设置里改。</li>
 <li>配置文件在 %APPDATA%/Pd2QShot/config.json。</li>
@@ -444,6 +452,16 @@ class MainWindow(QMainWindow):
         t.setObjectName("PageTitle")
         head.addWidget(t)
         head.addStretch(1)
+        self.ver_label = QLabel("v%s" % APP_VERSION)
+        self.ver_label.setObjectName("Sub")
+        head.addWidget(self.ver_label)
+        self.upd_btn = QPushButton("检查更新")
+        self.upd_btn.setObjectName("Primary")
+        self.upd_btn.setCursor(Qt.PointingHandCursor)
+        self.upd_btn.setFixedHeight(30)
+        self.upd_btn.setToolTip("向 GitHub 仓库查询是否有新版本")
+        self.upd_btn.clicked.connect(self.updateCheckRequested.emit)
+        head.addWidget(self.upd_btn)
         lay.addLayout(head)
 
         grid = QGridLayout()
@@ -509,6 +527,13 @@ class MainWindow(QMainWindow):
 
         self.refresh_recent()
         return page
+
+    def set_check_busy(self, busy):
+        btn = getattr(self, "upd_btn", None)
+        if btn is None:
+            return
+        btn.setEnabled(not busy)
+        btn.setText("正在检查…" if busy else "检查更新")
 
     def _build_manual(self):
         page = QWidget()

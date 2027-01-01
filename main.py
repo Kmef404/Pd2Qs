@@ -36,7 +36,7 @@ from app.record.bar import RecordBar
 from app.record.recorder import FfmpegRecorder, default_ffmpeg, default_record_dir
 from app.ui.appicon import make_app_icon
 from app.ui.mainwindow import MainWindow
-from app.ui.updateui import UpdateDialog, UpdateToast
+from app.ui.updateui import CheckDialog, UpdateDialog, UpdateToast
 
 APP_KEY = "Pd2QShot.SingleInstance.v1"
 
@@ -118,6 +118,7 @@ class MainApp(QObject):
 
         self.update_info = None
         self.update_dialog = None
+        self.check_dialog = None
         self.update_toast = None
         self.update_check_thread = None
         self.update_download_thread = None
@@ -148,6 +149,8 @@ class MainApp(QObject):
                 self.status("正在检查更新…", 3000)
             return
         self.update_manual = bool(manual)
+        if manual:
+            self._open_check_dialog()
         t = CheckThread(self)
         t.done.connect(self._on_update_checked)
         t.fail.connect(self._on_update_failed)
@@ -158,10 +161,34 @@ class MainApp(QObject):
         if manual:
             self.status("正在检查更新…", 3000)
 
+    def _open_check_dialog(self):
+        if self.check_dialog is not None:
+            self.check_dialog.close()
+        dlg = CheckDialog(upd.APP_VERSION)
+        dlg.dismissed.connect(self._on_check_dialog_closed)
+        self.check_dialog = dlg
+        host = self.window if self.window.isVisible() else None
+        dlg.show_center(host)
+        self.window.set_check_busy(True)
+
+    def _on_check_dialog_closed(self):
+        self.check_dialog = None
+        self.window.set_check_busy(False)
+
+    def _close_check_dialog(self):
+        if self.check_dialog is not None:
+            dlg = self.check_dialog
+            self.check_dialog = None
+            dlg.hide()
+            dlg.deleteLater()
+        self.window.set_check_busy(False)
+
     def _drop_check_thread(self):
         self.update_check_thread = None
 
     def _on_update_failed(self, msg):
+        if self.check_dialog is not None:
+            self.check_dialog.set_state("检查更新失败", msg, "知道了")
         if self.update_manual:
             self.status(msg, 6000)
             self.update_manual = False
@@ -173,8 +200,16 @@ class MainApp(QObject):
         kind = (info or {}).get("kind")
         if kind not in ("release", "source"):
             if manual:
+                ver = (info or {}).get("version") or upd.APP_VERSION
+                if self.check_dialog is not None:
+                    self.check_dialog.set_state(
+                        "已是最新版本",
+                        "当前版本 v%s，和 GitHub 仓库保持一致。" % ver,
+                        "知道了",
+                    )
                 self.status("已是最新版本 %s" % upd.APP_VERSION, 4000)
             return
+        self._close_check_dialog()
         quiet = self.tray_only or not self.window.isVisible()
         if quiet:
             self._silent_update(info)
@@ -305,6 +340,8 @@ class MainApp(QObject):
         self.a_collage.triggered.connect(lambda: self.open_collage(None))
         self.a_settings = QAction("设置…", m)
         self.a_settings.triggered.connect(self.open_settings)
+        self.a_update = QAction("检查更新", m)
+        self.a_update.triggered.connect(lambda: self.check_update(True))
         self.a_quit = QAction("退出", m)
         self.a_quit.triggered.connect(self.quit)
         m.addAction(self.a_window)
@@ -319,6 +356,7 @@ class MainApp(QObject):
         m.addSeparator()
         m.addAction(self.a_pin)
         m.addAction(self.a_collage)
+        m.addAction(self.a_update)
         m.addAction(self.a_settings)
         m.addSeparator()
         m.addAction(self.a_quit)

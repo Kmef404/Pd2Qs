@@ -4,6 +4,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -117,36 +118,79 @@ def _check_commits(info):
     return info
 
 
+def _asset_sources(asset):
+    out = []
+    for key in ("url", "browser_download_url"):
+        u = str(asset.get(key) or "").strip()
+        if u and u not in out:
+            out.append(u)
+    return out
+
+
 def download(asset, dest_dir, progress, stopped=None):
-    url = asset.get("browser_download_url") or asset.get("url")
-    if not url:
+    urls = _asset_sources(asset)
+    if not urls:
         raise UpdateError("更新包里没有下载地址")
     name = str(asset.get("name") or "update.exe")
     dest_dir = Path(dest_dir)
     dest_dir.mkdir(parents=True, exist_ok=True)
     dest = dest_dir / name
+    part = dest_dir / (name + ".part")
     total = int(asset.get("size") or 0)
-    got = 0
-    try:
-        with urlopen(_request(url, accept="application/octet-stream"), timeout=60) as r:
-            if not total:
-                total = int(r.headers.get("Content-Length") or 0)
-            with open(dest, "wb") as f:
-                while True:
-                    if stopped is not None and stopped():
-                        raise UpdateError("已取消下载")
-                    chunk = r.read(262144)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    got += len(chunk)
-                    progress(got, total)
-    except HTTPError as e:
-        raise UpdateError("下载失败（HTTP %s）" % e.code)
-    except URLError as e:
-        raise UpdateError("下载中断：%s" % getattr(e, "reason", e))
-    if total and got < total:
-        raise UpdateError("下载不完整（%d/%d）" % (got, total))
+    last_err = None
+    for url in urls:
+        for attempt in range(4):
+            got = part.stat().st_size if part.exists() else 0
+            if total and got >= total:
+                break
+            headers = {
+                "User-Agent": UA,
+                "Accept": "application/octet-stream",
+                "Cache-Control": "no-cache",
+            }
+            if got > 0:
+                headers["Range"] = "bytes=%d-" % got
+            try:
+                req = Request(url, headers=headers)
+                with urlopen(req, timeout=45) as r:
+                    status = int(getattr(r, "status", 200) or 200)
+                    if got > 0 and status != 206:
+                        got = 0
+                        part.unlink(missing_ok=True)
+                    if not total:
+                        total = int(r.headers.get("Content-Length") or 0) + got
+                    mode = "ab" if got else "wb"
+                    with open(part, mode) as f:
+                        while True:
+                            if stopped is not None and stopped():
+                                raise UpdateError("已取消下载")
+                            chunk = r.read(262144)
+                            if not chunk:
+                                break
+                            f.write(chunk)
+                            got += len(chunk)
+                            progress(got, total)
+                if total and got >= total:
+                    break
+            except UpdateError:
+                raise
+            except HTTPError as e:
+                last_err = "HTTP %s" % e.code
+            except URLError as e:
+                last_err = str(getattr(e, "reason", e))
+            except Exception as e:
+                last_err = str(e)
+            if attempt < 3:
+                time.sleep(1.5 * (attempt + 1))
+        if total and part.exists() and part.stat().st_size >= total:
+            break
+    have = part.stat().st_size if part.exists() else 0
+    if total and have < total:
+        part.unlink(missing_ok=True)
+        raise UpdateError("下载失败：%s" % (last_err or "连接被中断"))
+    if have <= 0:
+        raise UpdateError("下载失败：%s" % (last_err or "没有收到任何数据"))
+    part.replace(dest)
     return dest
 
 
