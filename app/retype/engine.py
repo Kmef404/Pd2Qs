@@ -112,6 +112,17 @@ def _blur(mask, r=1):
     return acc / float(max(1, n))
 
 
+def _shrink_mask(mask, shrink=1):
+    if shrink <= 0:
+        return mask
+    from PIL import ImageFilter
+
+    k = int(shrink) * 2 + 1
+    img = Image.fromarray((mask.astype(np.uint8)) * 255)
+    img = img.filter(ImageFilter.MinFilter(k))
+    return np.array(img) > 127
+
+
 def _grow_mask(mask, grow=0):
     if grow <= 0:
         return mask
@@ -203,6 +214,107 @@ def _interp(win, mask, axis):
     return res, valid
 
 
+def _edge_fill(win, mask):
+    h, w = mask.shape
+    img = win.astype(np.float32)
+    known = ~mask
+    if not known.any():
+        return np.zeros_like(img)
+    big = 1e5
+
+    up_v = img.copy()
+    up_d = np.where(known, 0.0, big).astype(np.float32)
+    for y in range(1, h):
+        rk = known[y]
+        mk = ~rk
+        up_v[y, mk] = up_v[y - 1, mk]
+        up_d[y, mk] = up_d[y - 1, mk] + 1.0
+        up_d[y, rk] = 0.0
+
+    dn_v = img.copy()
+    dn_d = np.where(known, 0.0, big).astype(np.float32)
+    for y in range(h - 2, -1, -1):
+        rk = known[y]
+        mk = ~rk
+        dn_v[y, mk] = dn_v[y + 1, mk]
+        dn_d[y, mk] = dn_d[y + 1, mk] + 1.0
+        dn_d[y, rk] = 0.0
+
+    lf_v = img.copy()
+    lf_d = np.where(known, 0.0, big).astype(np.float32)
+    for x in range(1, w):
+        ck = known[:, x]
+        mk = ~ck
+        lf_v[mk, x] = lf_v[mk, x - 1]
+        lf_d[mk, x] = lf_d[mk, x - 1] + 1.0
+        lf_d[ck, x] = 0.0
+
+    rt_v = img.copy()
+    rt_d = np.where(known, 0.0, big).astype(np.float32)
+    for x in range(w - 2, -1, -1):
+        ck = known[:, x]
+        mk = ~ck
+        rt_v[mk, x] = rt_v[mk, x + 1]
+        rt_d[mk, x] = rt_d[mk, x + 1] + 1.0
+        rt_d[ck, x] = 0.0
+
+    def merged(a, da, b, db):
+        s = da + db
+        ok = (s < big) & (s > 0)
+        sf = np.where(ok, s, 1.0)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            val = (np.where(ok, db, 0.0)[..., None] * a + np.where(ok, da, 0.0)[..., None] * b) / sf[
+                ..., None
+            ]
+            wgt = np.where(ok, 1.0 / sf, 0.0)
+        val = np.where(ok[..., None], val, 0.0)
+        return val, ok, wgt
+
+    vv, okv, wv = merged(up_v, up_d, dn_v, dn_d)
+    hv, okh, wh = merged(lf_v, lf_d, rt_v, rt_d)
+    tot = wv + wh
+    use_v = mask & okv & (wh <= 0)
+    use_h = mask & okh & (wv <= 0)
+    both = mask & okv & okh & (tot > 0)
+    out = img.copy()
+    out[use_v] = vv[use_v]
+    out[use_h] = hv[use_h]
+    if both.any():
+        t = np.where(both, tot, 1.0)[..., None]
+        out[both] = ((vv * wv[..., None] + hv * wh[..., None]) / t)[both]
+    rest = mask & ~okv & ~okh
+    if rest.any():
+        out[rest] = np.median(img[known], axis=0)
+    return out
+
+
+def _relax(filled, mask, iters=None, band=6):
+    if not mask.any():
+        return filled
+    band_mask = mask & ~_shrink_mask(mask, max(1, int(band)))
+    if not band_mask.any():
+        band_mask = mask
+    ys, xs = np.nonzero(band_mask)
+    y0 = max(0, int(ys.min()) - 5)
+    y1 = min(mask.shape[0], int(ys.max()) + 6)
+    x0 = max(0, int(xs.min()) - 5)
+    x1 = min(mask.shape[1], int(xs.max()) + 6)
+    sub = filled[y0:y1, x0:x1].copy()
+    m = band_mask[y0:y1, x0:x1]
+    if sub.shape[0] < 3 or sub.shape[1] < 3:
+        return filled
+    if iters is None:
+        iters = int(max(16, min(40, 9.0e5 / max(1.0, float(band_mask.sum())))))
+    for _ in range(max(2, int(iters))):
+        nb = (
+            np.roll(sub, 1, 0) + np.roll(sub, -1, 0) + np.roll(sub, 1, 1) + np.roll(sub, -1, 1)
+        ) * 0.25
+        sub[m] = nb[m]
+    out = filled.copy()
+    out[y0:y1, x0:x1] = sub
+    return out
+
+
 def _fill(win, mask, hard=False):
     h, w = mask.shape
     out = win.copy()
@@ -219,20 +331,7 @@ def _fill(win, mask, hard=False):
             filled = np.empty_like(out)
             filled[:] = med
     if filled is None:
-        rh, vh = _interp(out, md, 1)
-        rv, vv = _interp(out, md, 0)
-        filled = out.copy()
-        mb = md & vh & vv
-        filled[mb] = (rh[mb] + rv[mb]) * 0.5
-        mh = md & vh & ~vv
-        filled[mh] = rh[mh]
-        mv = md & vv & ~vh
-        filled[mv] = rv[mv]
-        rest = md & ~vh & ~vv
-        if rest.any():
-            fit = out[~md]
-            med_all = np.median(fit, axis=0) if fit.shape[0] else np.array([255.0, 255.0, 255.0], np.float32)
-            filled[rest] = med_all
+        filled = _relax(_edge_fill(out, md), md)
     if hard:
         out[md] = filled[md]
         return out

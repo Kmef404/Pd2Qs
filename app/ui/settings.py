@@ -77,7 +77,7 @@ KEY_ACTIONS = [
     ("hotkey_shot", "截图（框选截取屏幕）"),
     ("hotkey_longshot", "长截图（滚动拼接成长图）"),
     ("hotkey_ocr", "识别文字（框选后像网页那样选字复制）"),
-    ("hotkey_trans", "屏幕翻译（框选后识别并原位替换译文）"),
+    ("hotkey_trans", "屏幕翻译（框选后识别并把译文贴成贴图）"),
     ("hotkey_record", "录屏（开始或停止全屏录制）"),
     ("hotkey_gif", "GIF 框选录制（框选一块录成动图）"),
     ("hotkey_pin", "贴图（从图片库挑一张贴到屏幕）"),

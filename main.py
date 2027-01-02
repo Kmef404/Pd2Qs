@@ -650,6 +650,7 @@ class MainApp(QObject):
         ov.copied.connect(self._on_copied)
         ov.saved.connect(self._on_saved)
         ov.pinned.connect(self._on_pinned)
+        ov.translated.connect(self._on_translated)
         ov.collageRequested.connect(self.open_collage)
         ov.cancelled.connect(self._clear_overlay)
         ov.regionSelected.connect(self._on_region_selected)
@@ -757,6 +758,10 @@ class MainApp(QObject):
     def _on_pinned(self, img):
         self._clear_overlay()
         self.make_pin(img)
+
+    def _on_translated(self, img, pos):
+        self._clear_overlay()
+        self.make_pin(img, None, pos)
 
     def make_pin(self, img, dpr=None, pos=None):
         if dpr is None:
