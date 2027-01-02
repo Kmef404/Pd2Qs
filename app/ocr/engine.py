@@ -2,8 +2,16 @@ import os
 import sys
 
 import numpy as np
+
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
+
+
+def _has_word(text):
+    for ch in text or "":
+        if ch.isalnum() or ("\u4e00" <= ch <= "\u9fff"):
+            return True
+    return False
 
 
 def _prepare_rapidocr():
@@ -205,6 +213,50 @@ class OcrEngine:
         h, w = arr.shape
         out = QImage(arr.data, w, h, w, QImage.Format_Grayscale8).copy()
         return out.convertToFormat(QImage.Format_RGB888)
+
+    @classmethod
+    def recognize_best(cls, qimage):
+        w, h = qimage.width(), qimage.height()
+        if w < 4 or h < 4:
+            return []
+        pools = []
+        for fn, img in (
+            (cls.recognize_blocks_tiled, qimage),
+            (cls.recognize_blocks_big, qimage),
+        ):
+            try:
+                pools.append(fn(img))
+            except Exception:
+                pass
+        try:
+            pools.append(cls.recognize_blocks_big(cls._enhance(qimage)))
+        except Exception:
+            pass
+        cand = []
+        for blocks in pools:
+            for box, text, score in blocks:
+                t = (text or "").strip()
+                if not t or not _has_word(t):
+                    continue
+                cand.append((box, t, float(score or 0.0)))
+        if not cand:
+            return []
+        out = []
+        cand.sort(key=lambda b: (-b[2], -len(b[1])))
+        for box, text, score in cand:
+            bx, by, bw, bh = box
+            dup = False
+            for kbox, _kt, _ks in out:
+                kx, ky, kw, kh = kbox
+                ix = max(0.0, min(bx + bw, kx + kw) - max(bx, kx))
+                iy = max(0.0, min(by + bh, ky + kh) - max(by, ky))
+                if ix * iy / max(1.0, min(bw * bh, kw * kh)) > 0.5:
+                    dup = True
+                    break
+            if not dup:
+                out.append((box, text, score))
+        out.sort(key=lambda b: (int(b[0][1] / 8), b[0][0]))
+        return out
 
     @classmethod
     def error_text(cls):

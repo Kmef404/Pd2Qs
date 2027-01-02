@@ -1,5 +1,7 @@
+import os
+
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageDraw, ImageFont
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -93,6 +95,20 @@ NOTE_PALETTE = [
     "#FFFFFF",
     "#1C1C1E",
 ]
+
+
+def _has_word(text):
+    for ch in text or "":
+        if ch.isalnum() or ("\u4e00" <= ch <= "\u9fff"):
+            return True
+    return False
+
+
+def _is_latin(text):
+    for ch in text or "":
+        if ("a" <= ch <= "z") or ("A" <= ch <= "Z") or ("0" <= ch <= "9"):
+            return True
+    return False
 
 
 def _luma_of(color):
@@ -1104,13 +1120,19 @@ class ShotOverlay(QWidget):
             if nz.size == 0:
                 continue
             bx0, bx1 = int(nz[0]), int(nz[-1]) + 1
-            area = max(1, (bx1 - bx0) * (be - bs))
+            ink_all = int(seg[:, bx0:bx1].sum())
+            if ink_all <= 0:
+                continue
             cov = 0
             for cx0, cy0, cx1, cy1 in covered:
-                ix = max(0, min(cx1, bx1) - max(cx0, bx0))
-                iy = max(0, min(cy1, be) - max(cy0, bs))
-                cov = max(cov, ix * iy)
-            if cov > area * 0.4:
+                ix0 = max(cx0, bx0)
+                ix1 = min(cx1, bx1)
+                iy0 = max(cy0, bs)
+                iy1 = min(cy1, be)
+                if ix1 <= ix0 or iy1 <= iy0:
+                    continue
+                cov += int(seg[iy0 - bs : iy1 - bs, ix0 - bx0 : ix1 - bx0].sum())
+            if cov > ink_all * 0.22:
                 continue
             m = 4
             cx0 = max(0, bx0 - m)
@@ -1128,14 +1150,8 @@ class ShotOverlay(QWidget):
                 got = OcrEngine.recognize_blocks(img)
             except Exception:
                 got = []
-            text = " ".join(str(b[1]) for b in got if str(b[1]).strip()).strip()
-            if not text:
-                continue
-            try:
-                new = translate(text, dst, src=src or None)
-            except Exception:
-                continue
-            if not new or new == text:
+            text = "".join(str(b[1]) for b in got if str(b[1]).strip()).strip()
+            if not text or len(text) < 2 or not _has_word(text):
                 continue
             out.append(
                 (
@@ -1145,7 +1161,7 @@ class ShotOverlay(QWidget):
                         max(4, int(round((cx1 - cx0) / dpr))),
                         max(4, int(round((cy1 - cy0) / dpr))),
                     ),
-                    new,
+                    text,
                 )
             )
         return out
@@ -1343,6 +1359,15 @@ class ShotOverlay(QWidget):
         p.setGeometry(x, y, w, h)
 
     def _translate_card(self, src, dst):
+        try:
+            self._translate_card_run(src, dst)
+        except Exception as e:
+            if self.lang_bar is not None:
+                self.lang_bar.set_busy(False)
+            self._close_lang_bar()
+            self.notify.emit("翻译失败：%s" % e)
+
+    def _translate_card_run(self, src, dst):
         from ..ocr.engine import OcrEngine
         from ..ocr.translate import translate
 
@@ -1358,7 +1383,7 @@ class ShotOverlay(QWidget):
         err = ""
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            blocks = OcrEngine.recognize_blocks_tiled(img)
+            blocks = OcrEngine.recognize_best(img)
         except Exception as e:
             err = str(e)
         finally:
@@ -1369,14 +1394,14 @@ class ShotOverlay(QWidget):
             self._close_lang_bar()
             self.notify.emit("识别失败：%s" % err if err else "这一块没有识别到文字")
             return
-        rows = self._rows_from_blocks(blocks)
+        rows = self._merge_line_rows(self._rows_from_blocks(blocks))
         src_img = self._retype_source()
         if src_img is not None:
             try:
-                rows = list(rows) + self._leftover_rows(src_img, rows, dst, src)
+                rows = rows + self._leftover_rows(src_img, rows, dst, src)
             except Exception:
                 pass
-        rows.sort(key=lambda x: (int(x[0].top() / 10), x[0].left()))
+        rows.sort(key=lambda x: (x[0].top(), x[0].left()))
         paras = []
         styles = []
         QApplication.setOverrideCursor(Qt.WaitCursor)
@@ -1391,7 +1416,7 @@ class ShotOverlay(QWidget):
                 except Exception:
                     continue
                 new = (new or "").strip()
-                if not new:
+                if not new or new == t or not _has_word(new):
                     continue
                 paras.append(new)
                 if src_img is not None:
@@ -1417,54 +1442,93 @@ class ShotOverlay(QWidget):
         self.translated.emit(card, pos)
         self.finish()
 
+    def _merge_line_rows(self, rows):
+        items = [(QRect(r), (t or "").strip()) for r, t in rows if (t or "").strip()]
+        if not items:
+            return []
+        items.sort(key=lambda x: (x[0].top(), x[0].left()))
+        bands = []
+        for r, t in items:
+            placed = False
+            for band in bands:
+                last = band[-1][0]
+                ov = min(last.bottom(), r.bottom()) - max(last.top(), r.top())
+                hh = max(4, min(last.height(), r.height()))
+                if ov >= hh * 0.45:
+                    band.append((r, t))
+                    placed = True
+                    break
+            if not placed:
+                bands.append([(r, t)])
+        out = []
+        for band in bands:
+            band.sort(key=lambda x: x[0].left())
+            run = [band[0]]
+            for r, t in band[1:]:
+                gap = r.left() - run[-1][0].right()
+                hh = max(4, min(r.height(), run[-1][0].height()))
+                if gap <= max(14, int(hh * 1.6)):
+                    run.append((r, t))
+                else:
+                    out.append(run)
+                    run = [(r, t)]
+            out.append(run)
+        lines = []
+        for run in out:
+            box = QRect(run[0][0])
+            text = run[0][1]
+            for r, t in run[1:]:
+                if _is_latin(text[-1:]) and _is_latin(t[:1]):
+                    text = text + " " + t
+                else:
+                    text = text + t
+                box = box.united(r)
+            lines.append((box, text))
+        return lines
     def _translate_card_image(self, paras, styles):
         dpr = self.sel_dpr or 1.0
-        font_key = "msyh"
-        bold = False
         size = 0.0
-        bg_hex = ""
-        fg_hex = ""
         if styles:
             styles.sort(key=lambda x: -x[0])
-            st = styles[0][1]
-            font_key = st.get("font") or "msyh"
-            bold = bool(st.get("bold"))
-            size = float(st.get("size_px") or 0)
-            bg_hex = st.get("bg") or ""
-            fg_hex = st.get("color") or ""
+            size = float(styles[0][0] or 0)
         if size <= 0:
             size = 22.0 * dpr
-        size = max(14.0 * dpr, min(30.0 * dpr, size))
-        w_sel = int(max(340 * dpr, self.sel.width() * dpr))
-        w_sel = int(min(w_sel, 960 * dpr))
-        margin = int(round(18 * dpr))
-        cap_h = int(max(240 * dpr, (self.height() - 90) * dpr))
-        bg_rgb = retype_engine.parse_color(bg_hex) if bg_hex else (250, 250, 252)
-        fg_rgb = retype_engine.parse_color(fg_hex) if fg_hex else (28, 28, 32)
-        if _contrast_ratio(bg_rgb, fg_rgb) < 2.6:
-            fg_rgb = (22, 22, 26) if _luma_of(bg_rgb) > 0.55 else (248, 248, 252)
-        if _contrast_ratio(bg_rgb, fg_rgb) < 2.6:
-            bg_rgb = (247, 247, 249)
-            fg_rgb = (26, 26, 30)
+        size = max(16.0 * dpr, min(29.0 * dpr, size * 1.02))
+        w_card = int(max(380 * dpr, self.sel.width() * dpr))
+        w_card = int(min(w_card, 900 * dpr))
+        margin = int(round(20 * dpr))
+        cap_h = int(max(300 * dpr, (self.height() - 80) * dpr))
+        head_h = int(round(size * 1.5))
+        bg = (247, 248, 250)
+        fg = (26, 27, 31)
+        muted = (128, 132, 140)
+        edge = (219, 222, 228)
         cur = size
-        tw = w_sel - 2 * margin
-        layer = None
+        body = None
+        tw = w_card - 2 * margin
         for _ in range(10):
-            text = self._wrap_paragraphs(paras, font_key, cur, bold, tw)
-            layer = retype_engine.render_text_layer(
-                text, font_key, cur, tuple(int(v) for v in fg_rgb), bold, 0.0, "left"
-            )
-            if layer is None:
+            text = self._wrap_paragraphs(paras, "msyh", cur, False, tw)
+            body = retype_engine.render_text_layer(text, "msyh", cur, fg, False, 0.0, "left")
+            if body is None:
                 return None
-            if layer.width + 2 * margin <= w_sel and layer.height + 2 * margin <= cap_h:
+            if body.width + 2 * margin <= w_card and body.height + head_h + 2 * margin <= cap_h:
                 break
-            if cur <= 13.0 * dpr:
+            if cur <= 14.0 * dpr:
                 break
-            cur = max(13.0 * dpr, cur * 0.92)
-        cw = int(max(w_sel, layer.width + 2 * margin))
-        chh = int(layer.height + 2 * margin)
-        card = Image.new("RGB", (cw, chh), tuple(int(v) for v in bg_rgb))
-        card.paste(layer, (margin, margin), layer)
+            cur = max(14.0 * dpr, cur * 0.92)
+        cw = int(min(w_card, max(int(380 * dpr), body.width + 2 * margin)))
+        chh = int(body.height + head_h + 2 * margin)
+        card = Image.new("RGB", (cw, chh), bg)
+        d = ImageDraw.Draw(card)
+        try:
+            lf = ImageFont.truetype(
+                os.path.join(retype_engine.FONT_DIR, "msyh.ttc"), max(10, int(round(size * 0.6)))
+            )
+            d.text((margin, margin + int(round(size * 0.12))), "译文", font=lf, fill=muted)
+        except Exception:
+            pass
+        card.paste(body, (margin, margin + head_h), body)
+        d.rectangle([0, 0, cw - 1, chh - 1], outline=edge)
         return retype_engine.rgb_qimg(np.asarray(card))
 
     def _wrap_paragraphs(self, paras, font_key, size, bold, max_w):
@@ -1614,6 +1678,22 @@ class ShotOverlay(QWidget):
                 }
             )
         return out
+
+    def _merged_box(self, merged, pr):
+        boxes = [m.get("phys") for m in merged if m.get("phys")]
+        if not boxes:
+            return None
+        x0 = min(int(b[0]) for b in boxes) - 3
+        y0 = min(int(b[1]) for b in boxes) - 3
+        x1 = max(int(b[2]) for b in boxes) + 3
+        y1 = max(int(b[3]) for b in boxes) + 3
+        x0 = max(int(pr[0]), x0)
+        y0 = max(int(pr[1]), y0)
+        x1 = min(int(pr[2]), x1)
+        y1 = min(int(pr[3]), y1)
+        if x1 - x0 < 6 or y1 - y0 < 6:
+            return None
+        return (x0, y0, x1, y1)
 
     def _ensure_retype_panel(self):
         if self.retype_panel is None:
@@ -1829,6 +1909,19 @@ class ShotOverlay(QWidget):
                         )
                     merged = self._merge_retype_blocks(rows)
                     text = "\n".join(m["text"] for m in merged if (m["text"] or "").strip())
+                    box = self._merged_box(merged, pr)
+                    if box is not None:
+                        style["ink_box"] = box
+                        if not lasso:
+                            detail = retype_engine.analyze_region(src, box) or {}
+                            for k in ("size_px", "color", "bold", "bg", "density", "ink_w", "lines"):
+                                if detail.get(k) is not None:
+                                    style[k] = detail[k]
+                    hit = retype_engine.match_font(src if not lasso else masked, box or pr, text)
+                    if hit:
+                        style["font"] = hit["font"]
+                        style["bold"] = hit["bold"]
+                        style["font_score"] = round(float(hit["score"]), 3)
             except Exception as ex:
                 text = ""
                 self.notify.emit("文字识别失败：%s" % ex)
