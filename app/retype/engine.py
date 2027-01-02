@@ -446,6 +446,167 @@ def analyze_region(rgb, rect):
     }
 
 
+def _norm_mask(mask, hh=56, ww=160):
+    ys, xs = np.nonzero(mask)
+    if ys.size == 0:
+        return None
+    sub = mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
+    img = Image.fromarray((sub.astype(np.uint8)) * 255)
+    img = img.resize((ww, hh), Image.LANCZOS)
+    return np.array(img) > 96
+
+
+def _iou(a, b):
+    if a is None or b is None:
+        return 0.0
+    inter = np.logical_and(a, b).sum()
+    union = np.logical_or(a, b).sum()
+    if union <= 0:
+        return 0.0
+    return float(inter) / float(union)
+
+
+_CJK_CACHE = {}
+
+
+def _cjk_capable(key):
+    if key in _CJK_CACHE:
+        return _CJK_CACHE[key]
+    ok = False
+    try:
+        m1 = render_text_layer("中", key, 40, (0, 0, 0), False, 0.0, "left")
+        m2 = render_text_layer("田", key, 40, (0, 0, 0), False, 0.0, "left")
+        a = _norm_mask(np.array(m1)[..., 3] > 60)
+        b = _norm_mask(np.array(m2)[..., 3] > 60)
+        ok = bool(a is not None and b is not None and _iou(a, b) < 0.92)
+    except Exception:
+        ok = False
+    _CJK_CACHE[key] = ok
+    return ok
+
+
+def _has_cjk(text):
+    for ch in text or "":
+        if "\u4e00" <= ch <= "\u9fff":
+            return True
+    return False
+
+
+def match_font(rgb, rect, text):
+    t = (text or "").strip()
+    if not t:
+        return None
+    h, w = rgb.shape[:2]
+    x0 = max(0, int(rect[0]))
+    y0 = max(0, int(rect[1]))
+    x1 = min(w, int(rect[2]))
+    y1 = min(h, int(rect[3]))
+    if x1 - x0 < 6 or y1 - y0 < 6:
+        return None
+    sub = rgb[y0:y1, x0:x1].astype(np.float32)
+    bh, bw = sub.shape[:2]
+    b = max(1, min(3, bh // 8, bw // 8))
+    ring = np.concatenate([
+        sub[0:b, :, :].reshape(-1, 3),
+        sub[bh - b:, :, :].reshape(-1, 3),
+        sub[:, 0:b, :].reshape(-1, 3),
+        sub[:, bw - b:, :].reshape(-1, 3),
+    ])
+    bg = np.median(ring, axis=0)
+    diff = np.abs(sub - bg).max(axis=2)
+    ink = diff > 26
+    if int(ink.sum()) < 40:
+        return None
+    target = _norm_mask(ink)
+    if target is None:
+        return None
+    first = t.split("\n")[0].strip() or t.strip()
+    size = max(8, int(round(float(y1 - y0) / max(1, len(t.split("\n"))) * 0.98)))
+    sizes = []
+    for k in (1.0, 0.9, 1.08, 0.82, 1.16):
+        v = max(8, int(round(size * k)))
+        if v not in sizes:
+            sizes.append(v)
+    best = None
+    best_reg = None
+    need_cjk = _has_cjk(first)
+    for key, _label in font_choices():
+        if need_cjk and not _cjk_capable(key):
+            continue
+        for bold in (False, True):
+            for sz in sizes:
+                try:
+                    layer = render_text_layer(first, key, sz, (0, 0, 0), bold, 0.0, "left")
+                except Exception:
+                    layer = None
+                if layer is None:
+                    continue
+                cand = _norm_mask(np.array(layer)[..., 3] > 60)
+                score = _iou(target, cand)
+                if best is None or score > best[0]:
+                    best = (score, key, bold)
+                if not bold and (best_reg is None or score > best_reg[0]):
+                    best_reg = (score, key)
+    if best is None:
+        return None
+    font_key = best[1]
+    use_bold = bool(best[2])
+    if use_bold and best_reg is not None and best[0] < best_reg[0] + 0.04:
+        font_key = best_reg[1]
+        use_bold = False
+    return {"font": font_key, "bold": use_bold, "score": float(max(best[0], best_reg[0] if best_reg else 0.0))}
+
+
+def ink_area(win, box, thr=26):
+    h, w = win.shape[:2]
+    x0 = max(0, int(box[0]))
+    y0 = max(0, int(box[1]))
+    x1 = min(w, int(box[2]))
+    y1 = min(h, int(box[3]))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return None, 0.0
+    sub = win[y0:y1, x0:x1].astype(np.float32)
+    bh, bw = sub.shape[:2]
+    b = max(1, min(3, bh // 8, bw // 8))
+    ring = np.concatenate([
+        sub[0:b, :, :].reshape(-1, 3),
+        sub[bh - b:, :, :].reshape(-1, 3),
+        sub[:, 0:b, :].reshape(-1, 3),
+        sub[:, bw - b:, :].reshape(-1, 3),
+    ])
+    bg = np.median(ring, axis=0)
+    diff = np.abs(sub - bg).max(axis=2)
+    ink = diff > thr
+    ratio = float(ink.sum()) / float(bh * bw)
+    return ink, ratio
+
+
+def _ink_of(layer):
+    if layer is None:
+        return None
+    m = np.array(layer)[..., 3]
+    ys, xs = np.nonzero(m > 24)
+    if ys.size == 0:
+        return None
+    return int(xs.min()), int(ys.min()), int(xs.max()), int(ys.max())
+
+
+def _native_size(text, key, bold, tracking, target_h, target_w, align):
+    guess = max(6, int(round(float(target_h))))
+    best = None
+    for sz in range(max(6, guess - 4), guess + 6):
+        layer = render_text_layer(text, key, sz, (0, 0, 0), bold, tracking, align)
+        ib = _ink_of(layer)
+        if ib is None:
+            continue
+        h = ib[3] - ib[1] + 1
+        w = ib[2] - ib[0] + 1
+        cost = abs(h - target_h) * 3.0 + abs(w - target_w) * 0.2
+        if best is None or cost < best[0]:
+            best = (cost, sz)
+    return best[1] if best else guess
+
+
 def _draw_text(base, target, text, params, win_size):
     text = (text or "").strip("\n")
     if not text.strip():
@@ -469,36 +630,58 @@ def _draw_text(base, target, text, params, win_size):
         lines = layout_text(text, font_key, size_px, bold, tracking, wrap_w)
         if not "\n".join(lines).strip():
             return base
-    layer = render_text_layer("\n".join(lines), font_key, size_px, color, bold, tracking, align)
-    if layer is None:
-        return base
     W, H = win_size
-    scale = 1.0
-    if auto or layer.height > th * 1.04:
-        scale = th / float(max(1, layer.height))
-    if layer.width * scale > max(4, W - 2):
-        scale = min(scale, (W - 2) / float(max(1, layer.width)))
-    if abs(scale - 1.0) > 0.01:
-        nw = max(1, int(round(layer.width * scale)))
-        nh = max(1, int(round(layer.height * scale)))
-        layer = layer.resize((nw, nh), Image.LANCZOS)
-    lw, lh = layer.size
     dx = float(params.get("dx") or 0)
     dy = float(params.get("dy") or 0)
-    if align == "center":
-        px = tx0 + (tw - lw) / 2.0
-    elif align == "right":
-        px = tx1 - lw
+    ink_h = float(params.get("ink_h") or 0)
+    ref_h = ink_h if ink_h > 4 else float(th)
+    single = len(lines) == 1 and wrap_w <= 8
+    if single:
+        size_px = _native_size("\n".join(lines), font_key, bold, tracking, int(round(ref_h)), int(round(tw)), align)
+        layer = render_text_layer("\n".join(lines), font_key, size_px, color, bold, tracking, align)
+        if layer is None:
+            return base
+        ib = _ink_of(layer)
+        if ib is None:
+            return base
+        pad = 2
+        cx0 = max(0, ib[0] - pad)
+        cy0 = max(0, ib[1] - pad)
+        cx1 = min(layer.width, ib[2] + 1 + pad)
+        cy1 = min(layer.height, ib[3] + 1 + pad)
+        px = int(round(tx0 - (ib[0] - cx0) + dx))
+        py = int(round(ty0 - (ib[1] - cy0) + dy))
+        layer = layer.crop((cx0, cy0, cx1, cy1))
     else:
-        px = tx0
-    if anchor == "bottom":
-        py = ty1 - lh
-    elif anchor == "top":
-        py = ty0
-    else:
-        py = ty0 + (th - lh) / 2.0
-    px = int(round(px + dx))
-    py = int(round(py + dy))
+        if auto:
+            size_px = _native_size("\n".join(lines), font_key, bold, tracking, int(round(ref_h / max(1, len(lines)))), int(round(tw)), align)
+        layer = render_text_layer("\n".join(lines), font_key, size_px, color, bold, tracking, align)
+        if layer is None:
+            return base
+        lw0 = layer.width
+        lh0 = layer.height
+        if lh0 > ref_h * 1.02 and ref_h > 4:
+            sc = ref_h / float(lh0)
+            layer = layer.resize((max(1, int(round(lw0 * sc))), max(1, int(round(lh0 * sc)))), Image.LANCZOS)
+        if layer.width > max(4, W - 2):
+            sc = (W - 2) / float(max(1, layer.width))
+            layer = layer.resize((max(1, int(round(layer.width * sc))), max(1, int(round(layer.height * sc)))), Image.LANCZOS)
+        lw, lh = layer.size
+        if align == "center":
+            px = tx0 + (tw - lw) / 2.0
+        elif align == "right":
+            px = tx1 - lw
+        else:
+            px = tx0
+        if anchor == "bottom":
+            py = ty1 - lh
+        elif anchor == "top":
+            py = ty0
+        else:
+            py = ty0 + (th - lh) / 2.0
+        px = int(round(px + dx))
+        py = int(round(py + dy))
+    lw, lh = layer.size
     canvas = Image.fromarray(np.clip(base, 0, 255).astype(np.uint8)).convert("RGBA")
     if px < 0:
         layer = layer.crop((-px, 0, lw, lh))
@@ -612,12 +795,37 @@ def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_bo
     if lasso:
         lasso_local = [(float(p[0]) - wx0, float(p[1]) - wy0) for p in lasso]
     mask = shape_mask(wx1 - wx0, wy1 - wy0, sub, shape, lasso_local, grow)
-    if ib is not None and not lasso and shape in ("rect", "round"):
-        mx0, my0 = max(0, ib[0] - wx0), max(0, ib[1] - wy0)
-        mx1, my1 = min(wx1 - wx0, ib[2] - wx0), min(wy1 - wy0, ib[3] - wy0)
-        if mx1 - mx0 > 1 and my1 - my0 > 1:
-            mask[my0:my1, mx0:mx1] = True
-    filled = _fill(win, mask, hard)
+    erase = mask
+    tight = None
+    if ib is not None and not lasso:
+        mx0 = max(0, int(ib[0]) - wx0 - 1)
+        my0 = max(0, int(ib[1]) - wy0 - 1)
+        mx1 = min(wx1 - wx0, int(ib[2]) - wx0 + 2)
+        my1 = min(wy1 - wy0, int(ib[3]) - wy0 + 2)
+        if mx1 - mx0 > 3 and my1 - my0 > 3:
+            ink, ratio = ink_area(win, (mx0, my0, mx1, my1))
+            if ink is not None and 0.004 <= ratio <= 0.72 and ink.sum() >= 12:
+                spot = np.zeros(mask.shape, bool)
+                spot[my0:my1, mx0:mx1] = ink
+                erase = mask & _grow_mask(spot, 2)
+                if erase.sum() >= 12:
+                    ys, xs = np.nonzero(ink)
+                    tight = (
+                        mx0 + int(xs.min()),
+                        my0 + int(ys.min()),
+                        mx0 + int(xs.max()) + 1,
+                        my0 + int(ys.max()) + 1,
+                    )
+                else:
+                    erase = mask
+            else:
+                box = np.zeros(mask.shape, bool)
+                box[my0:my1, mx0:mx1] = True
+                erase = mask & box
+    if tight is not None:
+        params["ink_h"] = float(tight[3] - tight[1])
+        params["ink_w"] = float(tight[2] - tight[0])
+    filled = _fill(win, erase, hard)
     target = sub
     if ib is not None:
         target = (
@@ -637,6 +845,15 @@ def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_bo
         )
         if pt[2] - pt[0] >= 4 and pt[3] - pt[1] >= 4:
             target = pt
+    elif tight is not None:
+        target = (
+            max(0, tight[0]),
+            max(0, tight[1]),
+            min(wx1 - wx0, tight[2]),
+            min(wy1 - wy0, tight[3]),
+        )
+        if target[2] - target[0] < 4 or target[3] - target[1] < 4:
+            target = sub
     if wrap_w:
         params["wrap_w"] = float(wrap_w)
     out = _draw_text(filled, target, text, params, (wx1 - wx0, wy1 - wy0))

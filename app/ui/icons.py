@@ -203,16 +203,18 @@ def _draw(p, name, color, s):
         p.drawText(QRectF(2.4 * f, 2.0 * f, 15.2 * f, 15.2 * f), Qt.AlignCenter, "改")
         return
     if name == "trans":
-        font = QFont("Segoe UI")
-        font.setPixelSize(int(9 * f))
-        font.setBold(True)
-        p.setFont(font)
-        p.setPen(QPen(QColor(color)))
-        p.drawText(QRectF(0, 1 * f, s, s), Qt.AlignCenter, "A")
-        font2 = QFont("Microsoft YaHei UI")
-        font2.setPixelSize(int(9 * f))
-        p.setFont(font2)
-        p.drawText(QRectF(0, -1 * f, s, s), Qt.AlignCenter, "文")
+        _pen(p, color, 1.5 * f)
+        p.drawLine(QPointF(1.4 * f, 4.4 * f), QPointF(8.2 * f, 4.4 * f))
+        p.drawLine(QPointF(4.8 * f, 1.5 * f), QPointF(4.8 * f, 2.7 * f))
+        path = QPainterPath(QPointF(4.8 * f, 5.2 * f))
+        path.lineTo(1.2 * f, 11.4 * f)
+        p.drawPath(path)
+        path = QPainterPath(QPointF(4.8 * f, 4.9 * f))
+        path.lineTo(8.4 * f, 11.8 * f)
+        p.drawPath(path)
+        p.drawLine(QPointF(8.4 * f, 18.0 * f), QPointF(12.2 * f, 9.2 * f))
+        p.drawLine(QPointF(12.2 * f, 9.2 * f), QPointF(16.0 * f, 18.0 * f))
+        p.drawLine(QPointF(9.6 * f, 14.6 * f), QPointF(14.8 * f, 14.6 * f))
         return
     if name == "longshot":
         p.drawRect(QRectF(6.4 * f, 2.6 * f, 7.2 * f, 11.0 * f))
