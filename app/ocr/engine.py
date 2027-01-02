@@ -1,5 +1,6 @@
 import os
 import sys
+import threading
 
 import numpy as np
 
@@ -49,6 +50,7 @@ def qimage_to_rgb_array(img):
 class OcrEngine:
     _engine = None
     _error = None
+    _lock = threading.Lock()
 
     @classmethod
     def available(cls):
@@ -76,7 +78,11 @@ class OcrEngine:
         if arr is None:
             return []
         engine = cls.get()
-        result, _elapse = engine(arr, text_score=0.35, box_thresh=0.4, use_cls=False)
+        try:
+            with cls._lock:
+                result, _elapse = engine(arr, text_score=0.35, box_thresh=0.4, use_cls=False)
+        except MemoryError:
+            return []
         return result or []
 
     @classmethod
@@ -115,6 +121,29 @@ class OcrEngine:
         return blocks
 
     @classmethod
+    def _fit(cls, qimage, max_side=8000, max_pixels=60000000):
+        w, h = qimage.width(), qimage.height()
+        if w < 4 or h < 4:
+            return qimage, 1.0
+        s = 1.0
+        long_side = max(w, h)
+        if long_side > max_side:
+            s = max_side / float(long_side)
+        if w * h * s * s > max_pixels:
+            s = (max_pixels / float(w * h)) ** 0.5
+        if s >= 0.999:
+            return qimage, 1.0
+        return (
+            qimage.scaled(
+                max(4, int(round(w * s))),
+                max(4, int(round(h * s))),
+                Qt.IgnoreAspectRatio,
+                Qt.SmoothTransformation,
+            ),
+            s,
+        )
+
+    @classmethod
     def recognize_blocks_big(cls, qimage, scale=None):
         w, h = qimage.width(), qimage.height()
         if w < 4 or h < 4:
@@ -132,9 +161,9 @@ class OcrEngine:
                 Qt.SmoothTransformation,
             )
         blocks = cls.recognize_blocks(img)
-        if not blocks:
+        if not blocks and max(w, h) <= 1500:
             blocks = cls.recognize_blocks(cls._enhance(img))
-        if not blocks:
+        if not blocks and max(w, h) <= 1500:
             blocks = cls.recognize_blocks(qimage)
         if scale > 1.01:
             fixed = []
@@ -144,13 +173,27 @@ class OcrEngine:
         return blocks
 
     @classmethod
-    def recognize_blocks_tiled(cls, qimage, tile=900, overlap=60):
+    def recognize_blocks_tiled(cls, qimage, tile=780, overlap=50, progress=None):
         w, h = qimage.width(), qimage.height()
         if w < 4 or h < 4:
             return []
+        small, s = cls._fit(qimage)
+        if s < 0.999:
+            got = cls.recognize_blocks_tiled(
+                small,
+                max(360, int(round(tile * s))),
+                max(24, int(round(overlap * s))),
+                progress,
+            )
+            return [
+                ((bx / s, by / s, bw / s, bh / s), text, score)
+                for (bx, by, bw, bh), text, score in got
+            ]
+        tile = max(240, min(tile, w, h))
+        overlap = max(16, min(overlap, tile // 3))
         if max(w, h) <= tile + 200:
             return cls.recognize_blocks_big(qimage)
-        step = max(160, tile - overlap)
+        step = max(120, tile - overlap)
         xs = list(range(0, max(1, w - tile + 1), step))
         ys = list(range(0, max(1, h - tile + 1), step))
         if xs and xs[-1] + tile < w:
@@ -158,6 +201,8 @@ class OcrEngine:
         if ys and ys[-1] + tile < h:
             ys.append(h - tile)
         out = []
+        total = max(1, len(xs) * len(ys))
+        done = 0
         for oy in ys:
             for ox in xs:
                 cw = min(tile, w - ox)
@@ -166,11 +211,27 @@ class OcrEngine:
                     continue
                 crop = qimage.copy(int(ox), int(oy), int(cw), int(ch))
                 try:
-                    got = cls.recognize_blocks_big(crop, 1.0 if tile >= 600 else 2.0)
+                    got = cls.recognize_blocks(crop)
                 except Exception:
                     got = []
+                if not got:
+                    try:
+                        got = cls.recognize_blocks(cls._enhance(crop))
+                    except Exception:
+                        got = []
+                if not got and tile < 600:
+                    try:
+                        got = cls.recognize_blocks_big(crop, 2.0)
+                    except Exception:
+                        got = []
                 for (bx, by, bw, bh), text, score in got:
                     out.append(((bx + ox, by + oy, bw, bh), text, score))
+                done += 1
+                if progress is not None:
+                    try:
+                        progress(done, total)
+                    except Exception:
+                        progress = None
         return cls._dedupe(out)
 
     @classmethod
@@ -236,6 +297,11 @@ class OcrEngine:
         w, h = qimage.width(), qimage.height()
         if w < 4 or h < 4:
             return []
+        full_w, full_h = w, h
+        small, s = cls._fit(qimage, 2600, 4000000)
+        if s < 0.999:
+            qimage = small
+            w, h = qimage.width(), qimage.height()
         pools = []
         for fn, img in (
             (cls.recognize_blocks_tiled, qimage),
@@ -245,17 +311,19 @@ class OcrEngine:
                 pools.append(fn(img))
             except Exception:
                 pass
-        try:
-            enh = cls._enhance(qimage)
-            pools.append(cls.recognize_blocks_big(enh))
-            pools.append(cls.recognize_blocks_tiled(enh))
-        except Exception:
-            pass
-        try:
-            sharp = cls._sharpen(cls._enhance(qimage))
-            pools.append(cls.recognize_blocks_big(sharp, 2.5))
-        except Exception:
-            pass
+        if w * h <= 2500000:
+            try:
+                enh = cls._enhance(qimage)
+                pools.append(cls.recognize_blocks_big(enh))
+                pools.append(cls.recognize_blocks_tiled(enh))
+            except Exception:
+                pass
+        if w * h <= 1400000:
+            try:
+                sharp = cls._sharpen(cls._enhance(qimage))
+                pools.append(cls.recognize_blocks_big(sharp, 2.5))
+            except Exception:
+                pass
         try:
             if min(w, h) <= 260:
                 pools.append(cls.recognize_blocks_big(qimage, 3.0))
@@ -284,6 +352,11 @@ class OcrEngine:
                     break
             if not dup:
                 out.append((box, text, score))
+        if s < 0.999:
+            out = [
+                ((bx / s, by / s, bw / s, bh / s), text, score)
+                for (bx, by, bw, bh), text, score in out
+            ]
         out.sort(key=lambda b: (int(b[0][1] / 8), b[0][0]))
         return out
 

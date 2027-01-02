@@ -375,6 +375,9 @@ class ShotOverlay(QWidget):
         self.retype_ink = None
         self.retype_src = None
         self.retype_picking = False
+        self._ocr_job = 0
+        self._ocr_ready = False
+        self._ocr_tip = None
         self.long_timer = QTimer(self)
         self.long_timer.setSingleShot(False)
         self.long_timer.timeout.connect(self._long_tick)
@@ -1168,10 +1171,13 @@ class ShotOverlay(QWidget):
 
     def _enter_text_mode(self):
         from ..ocr.engine import OcrEngine
+        from ..ocr.worker import OcrRunner
 
         if self.long_active:
             return
         if self.sel.isNull() or self.sel.width() < 2:
+            return
+        if self._ocr_ready:
             return
         img = self.render()
         if img is None or img.isNull():
@@ -1183,15 +1189,55 @@ class ShotOverlay(QWidget):
                 "缺少本地 OCR 组件：%s" % OcrEngine.error_text(),
             )
             return
+        runner = OcrRunner.instance()
+        for sig, slot in (
+            (runner.finished, self._on_text_blocks),
+            (runner.progressed, self._on_text_progress),
+        ):
+            try:
+                sig.disconnect(slot)
+            except Exception:
+                pass
+            sig.connect(slot)
         QApplication.setOverrideCursor(Qt.WaitCursor)
-        blocks = []
-        err = ""
-        try:
-            blocks = OcrEngine.recognize_blocks_tiled(img)
-        except Exception as e:
-            err = str(e)
-        finally:
-            QApplication.restoreOverrideCursor()
+        self._show_ocr_tip("正在识别文字…")
+        self._ocr_job = runner.submit(img, "tiled")
+
+    def _show_ocr_tip(self, text):
+        if self._ocr_tip is None:
+            tip = QLabel(self)
+            tip.setAttribute(Qt.WA_TransparentForMouseEvents, True)
+            tip.setStyleSheet(
+                "QLabel{background:rgba(20,22,28,238);color:#e8ecf6;"
+                "border:1px solid rgba(255,255,255,46);border-radius:6px;"
+                "padding:6px 14px;}"
+            )
+            tip.setFont(QFont("Microsoft YaHei UI", 10))
+            self._ocr_tip = tip
+        self._ocr_tip.setText(text)
+        self._ocr_tip.adjustSize()
+        g = self.sel if not self.sel.isNull() else self.rect()
+        x = g.center().x() - self._ocr_tip.width() // 2
+        y = g.center().y() - self._ocr_tip.height() // 2
+        self._ocr_tip.move(max(8, x), max(8, y))
+        self._ocr_tip.show()
+        self._ocr_tip.raise_()
+
+    def _hide_ocr_tip(self):
+        if self._ocr_tip is not None:
+            self._ocr_tip.hide()
+
+    def _on_text_progress(self, job, done, total):
+        if not job or job != self._ocr_job:
+            return
+        self._show_ocr_tip("正在识别文字 %d/%d" % (done, max(1, total)))
+
+    def _on_text_blocks(self, job, blocks, err):
+        if not job or job != self._ocr_job:
+            return
+        self._ocr_job = 0
+        self._hide_ocr_tip()
+        QApplication.restoreOverrideCursor()
         if err:
             QMessageBox.warning(None, "识别失败", err)
             return
@@ -1202,6 +1248,7 @@ class ShotOverlay(QWidget):
         text = "\n".join(t for _, t in rows if (t or "").strip())
         self.text_blocks = rows
         self.text_src = text
+        self._ocr_ready = True
         self._ensure_text_layer()
         self.text_layer.set_text(text)
         self.setCursor(Qt.IBeamCursor)
@@ -1635,6 +1682,7 @@ class ShotOverlay(QWidget):
             pass
 
     def _exit_text_mode(self):
+        self._ocr_ready = False
         self.text_blocks = []
         self.text_hover = -1
         self.text_src = ""
@@ -2809,6 +2857,13 @@ class ShotOverlay(QWidget):
         self.close()
 
     def closeEvent(self, e):
+        if self._ocr_job:
+            self._ocr_job = 0
+            self._hide_ocr_tip()
+            try:
+                QApplication.restoreOverrideCursor()
+            except Exception:
+                pass
         try:
             self.long_timer.stop()
         except Exception:

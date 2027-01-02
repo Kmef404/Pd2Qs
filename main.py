@@ -1037,7 +1037,48 @@ class MainApp(QObject):
         self.app.quit()
 
 
+def _install_crash_log():
+    import faulthandler
+    import tempfile
+    import time
+    import traceback
+
+    base = Path(os.environ.get("LOCALAPPDATA") or tempfile.gettempdir()) / "Pd2QShot"
+    try:
+        base.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        return None
+    log = base / "crash.log"
+    try:
+        if log.exists() and log.stat().st_size > 1024 * 1024:
+            log.unlink()
+    except Exception:
+        pass
+    try:
+        f = open(log, "a", buffering=1, encoding="utf-8", errors="replace")
+    except Exception:
+        return None
+    f.write("\n===== %s pid=%d =====\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))
+    try:
+        faulthandler.enable(f, all_threads=True)
+    except Exception:
+        pass
+
+    def _hook(t, v, tb):
+        try:
+            f.write("".join(traceback.format_exception(t, v, tb)))
+            f.flush()
+        except Exception:
+            pass
+        sys.__excepthook__(t, v, tb)
+
+    sys.excepthook = _hook
+    return f
+
+
 def main():
+    global _CRASH_FILE
+    _CRASH_FILE = _install_crash_log()
     tray_only = "--tray" in sys.argv
     args = [sys.argv[0]] + [a for a in sys.argv[1:] if a != "--tray"]
     app = QApplication(args)
@@ -1074,6 +1115,12 @@ def main():
     app._kk = main_app
     app._kk_server = server
     return app.exec()
+
+
+_CRASH_FILE = None
+
+
+_CRASH_FILE = None
 
 
 if __name__ == "__main__":
