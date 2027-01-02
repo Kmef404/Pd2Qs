@@ -2,7 +2,6 @@ from PySide6.QtCore import QSize, Qt, Signal
 from PySide6.QtGui import QColor, QIcon, QPainter, QPixmap
 from PySide6.QtWidgets import (
     QCheckBox,
-    QColorDialog,
     QComboBox,
     QDoubleSpinBox,
     QFrame,
@@ -123,7 +122,7 @@ QToolButton#Nudge:hover { background: rgba(255,255,255,36); }
 QToolButton#Nudge:pressed { background: rgba(45,108,255,190); }
 """
 
-SHAPES = [("rect", "矩形"), ("round", "圆角矩形"), ("ellipse", "椭圆"), ("lasso", "自由圈选")]
+SHAPES = [("rect", "矩形"), ("round", "圆角矩形"), ("ellipse", "椭圆"), ("lasso", "画笔圈选")]
 
 
 class _Combo(QComboBox):
@@ -170,6 +169,7 @@ class RetypePanel(QFrame):
         self._dy = 0
         self._color = "#333333"
         self._loading = False
+        self._pop = None
 
         lay = QVBoxLayout(self)
         lay.setContentsMargins(12, 10, 12, 11)
@@ -343,10 +343,19 @@ class RetypePanel(QFrame):
             self.changed.emit()
 
     def _pick_color(self):
-        c = QColorDialog.getColor(QColor(self._color), self, "文字颜色")
-        if c.isValid():
-            self.set_color(c.name().upper())
-            self.changed.emit()
+        par = self.parentWidget() or self
+        if self._pop is None:
+            from ..ui.colorpopup import ColorPopup
+
+            self._pop = ColorPopup(self._color, par)
+            self._pop.picked.connect(self._on_color_picked)
+        self._pop.hex.setText(self._color if self._color.startswith("#") else "#" + self._color)
+        anchor = self.color_btn.mapTo(par, self.color_btn.rect().bottomLeft())
+        self._pop.show_at(anchor)
+
+    def _on_color_picked(self, color):
+        self.set_color(color)
+        self.changed.emit()
 
     def set_color(self, hexcolor):
         self._color = hexcolor or "#333333"
@@ -384,7 +393,7 @@ class RetypePanel(QFrame):
     def set_idle(self):
         self._loading = True
         self.title.setText("改字")
-        self.src_label.setText("在图上拖框选中要改的文字，松开即识别")
+        self.src_label.setText("拖框选字，或切到「画笔圈选」按住圈住文字，松开自动闭合识别")
         self.text_edit.clear()
         self.info.setText("")
         self._dx = 0

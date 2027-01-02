@@ -2,6 +2,7 @@ import os
 import sys
 
 import numpy as np
+from PySide6.QtCore import Qt
 from PySide6.QtGui import QImage
 
 
@@ -104,6 +105,106 @@ class OcrEngine:
                 )
             )
         return blocks
+
+    @classmethod
+    def recognize_blocks_big(cls, qimage, scale=None):
+        w, h = qimage.width(), qimage.height()
+        if w < 4 or h < 4:
+            return []
+        if scale is None:
+            scale = 2.0 if max(w, h) <= 2400 else 1.0
+            if min(w, h) <= 120 and scale < 2.5:
+                scale = 2.5
+        img = qimage
+        if scale > 1.01:
+            img = qimage.scaled(
+                int(round(w * scale)),
+                int(round(h * scale)),
+                Qt.IgnoreAspectRatio,
+                Qt.SmoothTransformation,
+            )
+        blocks = cls.recognize_blocks(img)
+        if not blocks:
+            blocks = cls.recognize_blocks(cls._enhance(img))
+        if not blocks:
+            blocks = cls.recognize_blocks(qimage)
+        if scale > 1.01:
+            fixed = []
+            for (bx, by, bw, bh), text, score in blocks:
+                fixed.append(((bx / scale, by / scale, bw / scale, bh / scale), text, score))
+            blocks = fixed
+        return blocks
+
+    @classmethod
+    def recognize_blocks_tiled(cls, qimage, tile=900, overlap=60):
+        w, h = qimage.width(), qimage.height()
+        if w < 4 or h < 4:
+            return []
+        if max(w, h) <= tile + 200:
+            return cls.recognize_blocks_big(qimage)
+        step = max(160, tile - overlap)
+        xs = list(range(0, max(1, w - tile + 1), step))
+        ys = list(range(0, max(1, h - tile + 1), step))
+        if xs and xs[-1] + tile < w:
+            xs.append(w - tile)
+        if ys and ys[-1] + tile < h:
+            ys.append(h - tile)
+        out = []
+        for oy in ys:
+            for ox in xs:
+                cw = min(tile, w - ox)
+                ch = min(tile, h - oy)
+                if cw < 8 or ch < 8:
+                    continue
+                crop = qimage.copy(int(ox), int(oy), int(cw), int(ch))
+                try:
+                    got = cls.recognize_blocks_big(crop, 1.0 if tile >= 600 else 2.0)
+                except Exception:
+                    got = []
+                for (bx, by, bw, bh), text, score in got:
+                    out.append(((bx + ox, by + oy, bw, bh), text, score))
+        return cls._dedupe(out)
+
+    @classmethod
+    def _dedupe(cls, blocks):
+        kept = []
+        for box, text, score in blocks:
+            bx, by, bw, bh = box
+            area = max(1.0, bw * bh)
+            cx, cy = bx + bw / 2.0, by + bh / 2.0
+            drop = False
+            for kbox, ktext, _ks in kept:
+                kx, ky, kw, kh = kbox
+                if not (kx - 2 <= cx <= kx + kw + 2 and ky - 2 <= cy <= ky + kh + 2):
+                    continue
+                ix = max(0.0, min(bx + bw, kx + kw) - max(bx, kx))
+                iy = max(0.0, min(by + bh, ky + kh) - max(by, ky))
+                if ix * iy / area > 0.35 or (text and text == ktext):
+                    drop = True
+                    break
+            if not drop:
+                kept.append((box, text, score))
+        kept.sort(key=lambda b: (int(b[0][1] / 8), b[0][0]))
+        return kept
+
+    @classmethod
+    def _enhance(cls, qimage):
+        im = qimage.convertToFormat(QImage.Format_Grayscale8)
+        bpl = im.bytesPerLine()
+        arr = np.frombuffer(bytes(im.constBits()), dtype=np.uint8)
+        arr = arr.reshape(im.height(), bpl)[:, : im.width()].astype(np.float32)
+        lo = float(np.percentile(arr, 2))
+        hi = float(np.percentile(arr, 98))
+        if hi - lo < 12:
+            hi = lo + 12
+        arr = (arr - lo) * (255.0 / (hi - lo))
+        arr = np.clip(arr, 0, 255).astype(np.uint8)
+        if float(arr.mean()) < 110:
+            arr = 255 - arr
+        arr = np.ascontiguousarray(arr)
+        h, w = arr.shape
+        out = QImage(arr.data, w, h, w, QImage.Format_Grayscale8).copy()
+        return out.convertToFormat(QImage.Format_RGB888)
 
     @classmethod
     def error_text(cls):
