@@ -101,6 +101,17 @@ class TextLayer(QFrame):
         b_x.clicked.connect(self.closeRequested)
         self.browser.selectionChanged.connect(self._on_sel)
 
+    def paintEvent(self, e):
+        from ..logbook import trace
+
+        n = getattr(self, "_pn", 0)
+        self._pn = n + 1
+        if n < 4:
+            trace("panel paint begin #%d visible=%s" % (n, self.isVisible()))
+        super().paintEvent(e)
+        if n < 4:
+            trace("panel paint end #%d" % n)
+
     def _all(self):
         cur = self.browser.textCursor()
         cur.select(QTextCursor.Document)

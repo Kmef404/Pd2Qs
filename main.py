@@ -1047,46 +1047,36 @@ class MainApp(QObject):
         self.app.quit()
 
 
-def _install_seh_log(f):
-    import ctypes
-    import traceback
+def _install_wer_dumps():
+    import winreg
 
-    class _Record(ctypes.Structure):
-        _fields_ = [("code", ctypes.c_ulong), ("flags", ctypes.c_ulong), ("inner", ctypes.c_void_p),
-                    ("addr", ctypes.c_void_p), ("params", ctypes.c_void_p), ("count", ctypes.c_ulong)]
+    try:
+        if getattr(sys, "frozen", False):
+            home = Path(sys.executable).resolve().parent
+            target = home / "dumps"
+            target.mkdir(parents=True, exist_ok=True)
+        else:
+            target = Path(os.environ.get("LOCALAPPDATA") or ".") / "Pd2QShot" / "dumps"
+            target.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        import tempfile
 
-    class _Pointers(ctypes.Structure):
-        _fields_ = [("record", ctypes.POINTER(_Record)), ("context", ctypes.c_void_p)]
-
-    kernel32 = ctypes.windll.kernel32
-    kernel32.GetModuleHandleExW.argtypes = [ctypes.c_ulong, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
-    kernel32.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_ulong]
-
-    def _handler(info):
+        target = Path(tempfile.gettempdir()) / "Pd2QShot_dumps"
         try:
-            rec = ctypes.cast(info, ctypes.POINTER(_Pointers)).contents
-            r = rec.record.contents
-            code = int(r.code) & 0xFFFFFFFF
-            addr = int(r.addr or 0)
-            mod = ctypes.c_void_p()
-            name = ctypes.create_unicode_buffer(512)
-            modname = "?"
-            if kernel32.GetModuleHandleExW(0x4, ctypes.c_void_p(addr), ctypes.byref(mod)):
-                kernel32.GetModuleFileNameW(mod, name, 512)
-                modname = name.value
-            f.write("[seh] code=0x%08X addr=0x%X module=%s\n" % (code, addr, modname))
-            f.flush()
+            target.mkdir(parents=True, exist_ok=True)
         except Exception:
-            try:
-                f.write("[seh] handler failed\n" + traceback.format_exc())
-                f.flush()
-            except Exception:
-                pass
-        return 0
-
-    global _SEH_HANDLER
-    _SEH_HANDLER = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(_handler)
-    kernel32.SetUnhandledExceptionFilter(ctypes.cast(_SEH_HANDLER, ctypes.c_void_p))
+            return None
+    name = Path(sys.executable).name if getattr(sys, "frozen", False) else "python.exe"
+    key = "Software\\Microsoft\\Windows\\Windows Error Reporting\\LocalDumps\\" + name
+    try:
+        k = winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key, 0, winreg.KEY_WRITE)
+        winreg.SetValueEx(k, "DumpFolder", 0, winreg.REG_EXPAND_SZ, str(target))
+        winreg.SetValueEx(k, "DumpType", 0, winreg.REG_DWORD, 2)
+        winreg.SetValueEx(k, "DumpCount", 0, winreg.REG_DWORD, 4)
+        winreg.CloseKey(k)
+    except Exception:
+        return None
+    return str(target)
 
 
 def _install_crash_log():
@@ -1158,7 +1148,10 @@ def _install_crash_log():
         pass
 
     try:
-        _install_seh_log(f)
+        d = _install_wer_dumps()
+        if d:
+            f.write("[dump] folder=%s\n" % d)
+            f.flush()
     except Exception:
         pass
     return f
@@ -1238,6 +1231,49 @@ def _ocr_flow_selftest(mode="full"):
     return 0
 
 
+def _real_drag_click(ov):
+    import time
+
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    from app.logbook import trace
+
+    def pump(ms):
+        end = time.time() + ms / 1000.0
+        while time.time() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+
+    def send(widget, kind, pos):
+        gp = widget.mapToGlobal(pos)
+        ev = QMouseEvent(
+            kind, QPointF(pos), QPointF(gp), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier
+        )
+        QApplication.sendEvent(widget, ev)
+
+    w, h = ov.width(), ov.height()
+    a = QPoint(int(w * 0.12), int(h * 0.14))
+    b = QPoint(int(w * 0.9), int(h * 0.86))
+    send(ov, QEvent.MouseButtonPress, a)
+    for i in range(1, 8):
+        send(
+            ov,
+            QEvent.MouseMove,
+            QPoint(a.x() + (b.x() - a.x()) * i // 7, a.y() + (b.y() - a.y()) * i // 7),
+        )
+        pump(20)
+    send(ov, QEvent.MouseButtonRelease, b)
+    pump(400)
+    trace("real: sel=%dx%d bar=%s" % (ov.sel.width(), ov.sel.height(), ov.bar is not None))
+    if ov.bar is not None:
+        c = ov.bar.ocr_btn.rect().center()
+        send(ov.bar.ocr_btn, QEvent.MouseButtonPress, c)
+        send(ov.bar.ocr_btn, QEvent.MouseButtonRelease, c)
+        trace("real: clicked ocr")
+
+
 def _ocr_flow_real(app):
     import time
 
@@ -1263,12 +1299,7 @@ def _ocr_flow_real(app):
         if ov is not None and st["overlay"] is not ov:
             st["overlay"] = ov
             trace("real: overlay up")
-            w, h = ov.vrect.width(), ov.vrect.height()
-            ov.sel = QRect(int(w * 0.04), int(h * 0.04), int(w * 0.9), int(h * 0.9))
-            ov.sel_dpr = float(ov.devicePixelRatioF() or 1.0)
-            ov.sel_locked = True
-            ov.update()
-            QTimer.singleShot(200, ov._enter_text_mode)
+            QTimer.singleShot(300, lambda: _real_drag_click(ov))
         if ov is not None and ov._ocr_ready and not st["done"]:
             st["done"] = time.time()
             trace("real: ocr ready rows=%d" % len(ov.text_blocks))
@@ -1282,6 +1313,73 @@ def _ocr_flow_real(app):
     loop.exec()
     trace("real: survived")
     print("real flow ok", flush=True)
+    return 0
+
+
+def _ocr_flow_mouse():
+    import time
+
+    from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    from app.logbook import trace
+    from app.overlay.shotwindow import ShotOverlay
+
+    def pump(ms):
+        end = time.time() + ms / 1000.0
+        while time.time() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+
+    def send(widget, kind, pos):
+        gp = widget.mapToGlobal(pos)
+        ev = QMouseEvent(
+            kind, QPointF(pos), QPointF(gp), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier
+        )
+        QApplication.sendEvent(widget, ev)
+
+    ov = ShotOverlay("shot")
+    ov.show()
+    ov.raise_()
+    pump(500)
+    w, h = ov.width(), ov.height()
+    a = QPoint(int(w * 0.12), int(h * 0.14))
+    b = QPoint(int(w * 0.9), int(h * 0.86))
+    send(ov, QEvent.MouseButtonPress, a)
+    for i in range(1, 8):
+        p = QPoint(a.x() + (b.x() - a.x()) * i // 7, a.y() + (b.y() - a.y()) * i // 7)
+        send(ov, QEvent.MouseMove, p)
+        pump(20)
+    send(ov, QEvent.MouseButtonRelease, b)
+    pump(350)
+    trace("mouse: sel=%dx%d bar=%s" % (ov.sel.width(), ov.sel.height(), ov.bar is not None))
+    if ov.bar is None:
+        print("no bar", flush=True)
+        return 1
+    c = ov.bar.ocr_btn.rect().center()
+    send(ov.bar.ocr_btn, QEvent.MouseButtonPress, c)
+    send(ov.bar.ocr_btn, QEvent.MouseButtonRelease, c)
+    trace("mouse: clicked ocr btn")
+
+    loop = QEventLoop()
+    st = {"done": 0.0}
+
+    def tick():
+        now = time.time()
+        if ov._ocr_ready and not st["done"]:
+            st["done"] = now
+            trace("mouse: ocr ready rows=%d" % len(ov.text_blocks))
+        if st["done"] and now - st["done"] > 6.0:
+            loop.quit()
+
+    t = QTimer()
+    t.timeout.connect(tick)
+    t.start(150)
+    QTimer.singleShot(120000, loop.quit)
+    loop.exec()
+    trace("mouse: survived")
+    print("mouse flow ok rows=%d" % len(ov.text_blocks), flush=True)
     return 0
 
 
@@ -1302,6 +1400,8 @@ def main():
             arg = a.split("=", 1)[1]
             if arg == "real":
                 return _ocr_flow_real(app)
+            if arg == "mouse":
+                return _ocr_flow_mouse()
             return _ocr_flow_selftest(arg)
 
     sock = QLocalSocket()

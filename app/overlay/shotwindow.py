@@ -40,6 +40,18 @@ from .retype import RetypePanel
 from .textlayer import LangBar, ResultBox, SelBar, TextLayer, place_near
 
 EDGE = 7
+
+
+def _clean_text(text):
+    out = []
+    for ch in text or "":
+        o = ord(ch)
+        if o < 32 and ch not in "\n\t":
+            continue
+        if 0xD800 <= o <= 0xDFFF or o in (0xFEFF, 0xFFFE, 0xFFFF):
+            continue
+        out.append(ch)
+    return "".join(out)
 HANDLE_CURSORS = {
     "l": Qt.SizeHorCursor,
     "r": Qt.SizeHorCursor,
@@ -1268,7 +1280,7 @@ class ShotOverlay(QWidget):
             return
         try:
             rows = self._rows_from_blocks(blocks)
-            text = "\n".join(t for _, t in rows if (t or "").strip())
+            text = _clean_text("\n".join(t for _, t in rows if (t or "").strip()))
             self.text_blocks = rows
             self.text_src = text
             self._ocr_ready = True
@@ -1279,6 +1291,7 @@ class ShotOverlay(QWidget):
             trace("text mode: text set %d chars" % len(text))
             self.setCursor(Qt.IBeamCursor)
             self._update_bar_pos()
+            self._paint_n = 0
             self.update()
             trace("text mode: painted request")
         except Exception as e:
@@ -2619,6 +2632,12 @@ class ShotOverlay(QWidget):
         self.setFocus()
 
     def paintEvent(self, e):
+        from ..logbook import trace
+
+        n = getattr(self, "_paint_n", 0)
+        self._paint_n = n + 1
+        if self._ocr_ready and n < 6:
+            trace("paint begin #%d %dx%d" % (n, self.width(), self.height()))
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
         p.setRenderHint(QPainter.SmoothPixmapTransform, True)
@@ -2693,6 +2712,9 @@ class ShotOverlay(QWidget):
 
         if self.mode == "shot" and (self.sel.isNull() or self.sel.width() < 2):
             self._draw_magnifier(p, getattr(self, "_mouse", None))
+
+        if self._ocr_ready and n < 6:
+            trace("paint end #%d" % n)
 
         txt = getattr(self, "_toast_text", None)
         if txt:
