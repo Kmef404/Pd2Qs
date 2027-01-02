@@ -697,10 +697,34 @@ class MainWindow(QMainWindow):
         )
 
     def show_and_raise(self):
+        if self.isMinimized():
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+        top = bool(self.windowFlags() & Qt.WindowStaysOnTopHint)
+        if not top:
+            self.setWindowFlag(Qt.WindowStaysOnTopHint, True)
         self.show()
         self.raise_()
         self.activateWindow()
+        hwnd = int(self.winId())
+        try:
+            import ctypes
+
+            ctypes.windll.user32.SetForegroundWindow(hwnd)
+            ctypes.windll.user32.BringWindowToTop(hwnd)
+        except Exception:
+            pass
+        if not top:
+            QTimer.singleShot(700, self._drop_top)
         self.refresh_recent()
+
+    def _drop_top(self):
+        if not self.isVisible():
+            return
+        pos = self.pos()
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, False)
+        self.show()
+        self.move(pos)
+        self.raise_()
 
     def mousePressEvent(self, e):
         if e.button() == Qt.LeftButton and e.position().y() < 46:

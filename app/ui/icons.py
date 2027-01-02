@@ -1,3 +1,5 @@
+import math
+
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
@@ -78,11 +80,40 @@ def _draw(p, name, color, s):
     if name == "leaf":
         p.setBrush(QColor(color))
         p.setPen(Qt.NoPen)
-        path = QPainterPath(QPointF(4.0 * f, 16.4 * f))
-        path.cubicTo(QPointF(7.2 * f, 9.2 * f), QPointF(11.2 * f, 6.4 * f), QPointF(16.6 * f, 4.0 * f))
-        path.cubicTo(QPointF(15.2 * f, 9.6 * f), QPointF(12.4 * f, 14.4 * f), QPointF(4.0 * f, 16.4 * f))
+        path = QPainterPath(QPointF(4.2 * f, 16.2 * f))
+        path.lineTo(5.6 * f, 14.0 * f)
+        n = 18
+        for i in range(n + 1):
+            a = -0.30 - 1.28 * i / float(n)
+            path.lineTo(QPointF(4.2 * f + 13.6 * f * math.cos(a),
+                                16.2 * f + 13.6 * f * math.sin(a)))
+        path.lineTo(4.2 * f, 16.2 * f)
         path.closeSubpath()
         p.drawPath(path)
+        return
+    if name == "eraser":
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        body = QPolygonF(
+            [
+                QPointF(3.8 * f, 13.2 * f),
+                QPointF(10.6 * f, 3.8 * f),
+                QPointF(16.6 * f, 7.8 * f),
+                QPointF(9.8 * f, 17.2 * f),
+            ]
+        )
+        p.drawPolygon(body)
+        pen = QPen(QColor(28, 28, 32, 190))
+        pen.setWidthF(1.5 * f)
+        pen.setCapStyle(Qt.RoundCap)
+        p.setPen(pen)
+        p.drawLine(QPointF(7.0 * f, 9.0 * f), QPointF(13.0 * f, 13.2 * f))
+        pen2 = QPen(QColor(color))
+        pen2.setWidthF(1.3 * f)
+        pen2.setCapStyle(Qt.RoundCap)
+        p.setPen(pen2)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(3.0 * f, 18.2 * f), QPointF(13.6 * f, 18.2 * f))
         return
     if name == "check":
         path = QPainterPath(QPointF(4.4 * f, 10.6 * f))

@@ -37,7 +37,10 @@ from ..config import CFG
 from ..retype import engine as retype_engine
 from ..ui.toolbar import ShotBar
 from .items import (
+    add_cut,
+    circle_poly,
     item_bounds,
+    leaf_of,
     new_item,
     offset_item,
     paint_items,
@@ -425,6 +428,10 @@ class ShotOverlay(QWidget):
         self._wheel_show = False
         self.color = CFG.get("color") or "#FF3B30"
         self.stroke = int(CFG.get("line_width") or 3)
+        self.erase_size = int(CFG.get("eraser_size") or 28)
+        self._leaf = None
+        self._erase_pt = None
+        self._erase_dirty = False
         self.font_size = int(CFG.get("font_size") or 18)
         self._hwnd = 0
 
@@ -796,6 +803,13 @@ class ShotOverlay(QWidget):
             self.update()
             return
 
+        if self.mode_drag == "erase":
+            local = QPointF(pos.x() - self.sel.left(), pos.y() - self.sel.top())
+            self._erase_to(local)
+            self._mouse = pos
+            self.update()
+            return
+
         if self.mode_drag == "draw":
             self._draw_to(pos)
             self.update()
@@ -833,6 +847,13 @@ class ShotOverlay(QWidget):
         if self.mode_drag in ("move", "resize"):
             self._snapshot_sel()
             self.mode_drag = None
+            self.update()
+            return
+        if self.mode_drag == "erase":
+            self.mode_drag = None
+            self._erase_pt = None
+            if self.bar:
+                self._update_bar_state()
             self.update()
             return
         if self.mode_drag == "draw":
@@ -1086,10 +1107,12 @@ class ShotOverlay(QWidget):
             self.bar = ShotBar(self)
             self.bar.set_color(self.color)
             self.bar.set_width(getattr(self, "stroke", 3))
+            self.bar.set_eraser(getattr(self, "erase_size", 28))
             self.bar.toolChanged.connect(self._on_tool)
             self.bar.actionRequested.connect(self._on_action)
             self.bar.colorChanged.connect(self._on_color)
             self.bar.widthChanged.connect(self._on_width)
+            self.bar.eraserChanged.connect(self._on_erase_size)
         self.bar.show()
         self._update_bar_pos()
         self._update_bar_state()
@@ -1150,6 +1173,11 @@ class ShotOverlay(QWidget):
     def _on_width(self, w):
         self.stroke = w
         CFG["line_width"] = w
+
+    def _on_erase_size(self, w):
+        self.erase_size = max(6, int(w))
+        CFG["eraser_size"] = self.erase_size
+        self.update()
 
     def _on_action(self, action):
         if action == "undo":
@@ -2541,9 +2569,22 @@ class ShotOverlay(QWidget):
                             pass
                     self._toast("已取色 %s，已设为当前颜色" % hexc, pos)
                     return
+        if tool == "eraser":
+            self.draw_item = None
+            self.mode_drag = "erase"
+            self._erase_pt = QPointF(local)
+            self._erase_dirty = False
+            self._erase_at(local)
+            return
         it = new_item(tool, self.color, self.stroke)
         if tool == "leaf":
-            it["pts"] = [QPointF(local), QPointF(local), QPointF(local)]
+            it["pts"] = [QPointF(local)]
+            extra = dict(it.get("extra") or {})
+            extra["leaf"] = {"c": QPointF(local), "r": 0.0, "spans": [], "cursor": 0.0}
+            it["extra"] = extra
+            self._leaf = {"lock": False, "r": 0.0, "base": 0.0, "last": 0.0, "acc": 0.0}
+            self._push_undo()
+            self._leaf_pre = True
         else:
             it["pts"] = [QPointF(local), QPointF(local)]
         if tool == "marker":
@@ -2562,15 +2603,76 @@ class ShotOverlay(QWidget):
         if tool in ("pen", "marker", "poly"):
             self.draw_item["pts"].append(local)
         elif tool == "leaf":
-            pts = self.draw_item["pts"]
-            p0 = pts[0]
-            if len(pts) < 3:
-                pts.extend([QPointF(p0), QPointF(p0)][: 3 - len(pts)])
-            if math.hypot(pts[1].x() - p0.x(), pts[1].y() - p0.y()) < 10.0:
-                pts[1] = QPointF(local)
-            pts[2] = QPointF(local)
+            self._leaf_to(local)
         else:
             self.draw_item["pts"] = [self.draw_item["pts"][0], local]
+
+    def _leaf_to(self, local):
+        it = self.draw_item
+        st = leaf_of(it)
+        lf = getattr(self, "_leaf", None)
+        if st is None or lf is None:
+            return
+        c = st["c"]
+        r = math.hypot(local.x() - c.x(), local.y() - c.y())
+        ang = math.atan2(local.y() - c.y(), local.x() - c.x())
+        if not lf["lock"]:
+            if r < 12.0:
+                return
+            lf["lock"] = True
+            lf["r"] = r
+            lf["base"] = ang
+            lf["last"] = ang
+            lf["acc"] = 0.0
+            st["r"] = r
+            st["cursor"] = ang
+            st["spans"] = []
+            return
+        prev = lf["last"]
+        delta = ang - prev
+        while delta > math.pi:
+            delta -= 2 * math.pi
+        while delta < -math.pi:
+            delta += 2 * math.pi
+        lf["last"] = ang
+        lf["acc"] = max(-2 * math.pi, min(2 * math.pi, lf["acc"] + delta))
+        st["r"] = lf["r"]
+        st["base"] = lf["base"]
+        st["cursor"] = lf["base"] + lf["acc"]
+        spans = []
+        if abs(lf["acc"]) > 0.004:
+            spans.append((lf["base"], lf["base"] + lf["acc"]))
+        st["spans"] = spans
+        if delta < -0.02 and abs(lf["acc"]) > 0.004:
+            self._leaf_cut_others(c, lf["r"], prev, delta)
+
+    def _leaf_cut_others(self, c, r, prev, delta):
+        if r < 6.0:
+            return
+        poly = [QPointF(c)]
+        n = max(3, int(abs(delta) * 18))
+        for i in range(n + 1):
+            a = prev + delta * i / float(n)
+            poly.append(QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a)))
+        xs = [q.x() for q in poly]
+        ys = [q.y() for q in poly]
+        box = QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
+        if box.width() < 1 or box.height() < 1:
+            return
+        touched = False
+        for i in range(len(self.items) - 1, -1, -1):
+            it = self.items[i]
+            if it.get("kind") != "leaf" or it is self.draw_item:
+                continue
+            try:
+                if not item_bounds(it).intersects(box):
+                    continue
+            except Exception:
+                continue
+            self.items[i] = add_cut(it, poly)
+            touched = True
+        if touched:
+            self.update()
 
     def _end_draw(self, pos):
         it = self.draw_item
@@ -2579,6 +2681,9 @@ class ShotOverlay(QWidget):
             return
         pts = it["pts"]
         local = QPointF(pos.x() - self.sel.left(), pos.y() - self.sel.top())
+        if it["kind"] == "leaf":
+            self._leaf_end(it, local)
+            return
         if len(pts) >= 2:
             pts[-1] = local
         if it["kind"] == "mosaic":
@@ -2604,15 +2709,63 @@ class ShotOverlay(QWidget):
         if it["kind"] in ("pen", "poly") and len(pts) < 2:
             return
         if it["kind"] == "leaf":
-            if len(pts) < 3:
-                return
-            p0 = pts[0]
-            if math.hypot(pts[1].x() - p0.x(), pts[1].y() - p0.y()) < 10.0:
-                return
-            if math.hypot(pts[2].x() - p0.x(), pts[2].y() - p0.y()) < 10.0:
-                return
+            self._leaf_end(it, local)
+            return
         self._push_undo()
         self.items.append(it)
+
+    def _leaf_end(self, it, local):
+        st = leaf_of(it) or {}
+        r = float(st.get("r") or 0.0)
+        if r < 10.0 or not st.get("spans"):
+            return
+        c = st["c"]
+        it["pts"] = [QPointF(c), QPointF(c.x() + r, c.y())]
+        if not getattr(self, "_leaf_pre", False):
+            self._push_undo()
+        self._leaf_pre = False
+        self.items.append(it)
+        self.sel_item = None
+
+    def _erase_at(self, local):
+        rad = max(4.0, float(getattr(self, "erase_size", 28)) / 2.0)
+        poly = circle_poly(local, rad, 30)
+        box = QRectF(local.x() - rad, local.y() - rad, rad * 2, rad * 2)
+        touched = False
+        for i in range(len(self.items) - 1, -1, -1):
+            it = self.items[i]
+            try:
+                if not item_bounds(it).intersects(box):
+                    continue
+            except Exception:
+                continue
+            cuts = (it.get("extra") or {}).get("cuts") or []
+            if len(cuts) >= 600:
+                continue
+            if not getattr(self, "_erase_dirty", False):
+                self._push_undo()
+                self._erase_dirty = True
+            self.items[i] = add_cut(it, poly)
+            touched = True
+        if touched:
+            self.sel_item = None
+            self.update()
+        return touched
+
+    def _erase_to(self, local):
+        prev = getattr(self, "_erase_pt", None)
+        rad = max(4.0, float(getattr(self, "erase_size", 28)) / 3.0)
+        if prev is None:
+            self._erase_pt = QPointF(local)
+            self._erase_at(local)
+            return
+        dist = math.hypot(local.x() - prev.x(), local.y() - prev.y())
+        steps = max(1, int(dist / rad))
+        for i in range(1, steps + 1):
+            t = i / float(steps)
+            self._erase_at(QPointF(prev.x() + (local.x() - prev.x()) * t,
+                                   prev.y() + (local.y() - prev.y()) * t))
+        self._erase_pt = QPointF(local)
 
     def _auto_mosaic(self, it):
         if self.base_img is None:
@@ -2935,6 +3088,14 @@ class ShotOverlay(QWidget):
             paint_items(p, self.items, self.base_img, self.sel_dpr)
             if self.draw_item is not None:
                 paint_items(p, [self.draw_item], self.base_img, self.sel_dpr)
+                if self.draw_item["kind"] == "leaf":
+                    self._paint_leaf_guide(p)
+            if self.tool == "eraser":
+                m = getattr(self, "_mouse", None)
+                if m is not None and self.sel.contains(m):
+                    self._paint_eraser(
+                        p, QPointF(m.x() - self.sel.left(), m.y() - self.sel.top())
+                    )
             show_box = getattr(self, "_wheel_show", False) or self.tool == "move"
             if (
                 show_box
@@ -2983,6 +3144,33 @@ class ShotOverlay(QWidget):
             p.drawRoundedRect(r, 5, 5)
             p.setPen(QColor(240, 240, 246))
             p.drawText(r, Qt.AlignCenter, txt)
+
+    def _paint_leaf_guide(self, p):
+        st = leaf_of(self.draw_item) or {}
+        c = st.get("c")
+        r = float(st.get("r") or 0.0)
+        if c is None:
+            return
+        pen = QPen(QColor(255, 255, 255, 220), 1.1, Qt.DashLine)
+        pen.setDashPattern([5, 4])
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        if r > 1.0:
+            p.drawEllipse(QRectF(c.x() - r, c.y() - r, r * 2, r * 2))
+            a = float(st.get("cursor") or 0.0)
+            p.drawLine(c, QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a)))
+            b = st.get("base")
+            if b is not None:
+                p.drawLine(c, QPointF(c.x() + r * math.cos(b), c.y() + r * math.sin(b)))
+        p.setPen(QPen(QColor(255, 255, 255, 200), 1.2))
+        p.drawLine(QPointF(c.x() - 7, c.y()), QPointF(c.x() + 7, c.y()))
+        p.drawLine(QPointF(c.x(), c.y() - 7), QPointF(c.x(), c.y() + 7))
+
+    def _paint_eraser(self, p, lp):
+        rad = max(4.0, float(getattr(self, "erase_size", 28)) / 2.0)
+        p.setPen(QPen(QColor(255, 255, 255, 225), 1.2))
+        p.setBrush(QColor(255, 255, 255, 26))
+        p.drawEllipse(QRectF(lp.x() - rad, lp.y() - rad, rad * 2, rad * 2))
 
     def _mouse_in_sel(self):
         m = getattr(self, "_mouse", None)

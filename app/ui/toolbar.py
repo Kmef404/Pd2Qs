@@ -7,7 +7,9 @@ from PySide6.QtWidgets import (
     QLabel,
     QMenu,
     QSizePolicy,
+    QSlider,
     QToolButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -56,6 +58,7 @@ TOOLS = [
     ("leaf", "柳叶笔", "leaf"),
     ("pen", "画笔", "pen"),
     ("marker", "荧光笔", "marker"),
+    ("eraser", "橡皮擦", "eraser"),
     ("text", "文字", "text"),
     ("number", "序号", "number"),
     ("mosaic", "马赛克", "mosaic"),
@@ -64,12 +67,91 @@ TOOLS = [
     ("picker", "取色器", "picker"),
 ]
 
+WIDTH_STYLE = """
+QWidget#WidthPop {
+    background: rgba(32,32,38,246);
+    border: 1px solid rgba(255,255,255,26);
+    border-radius: 8px;
+}
+QLabel#WTitle {
+    color: #e9e9ee;
+    font-family: "Microsoft YaHei UI";
+    font-size: 12px;
+}
+QSlider::groove:horizontal {
+    height: 4px;
+    background: rgba(255,255,255,40);
+    border-radius: 2px;
+}
+QSlider::sub-page:horizontal {
+    height: 4px;
+    background: #2d6cff;
+    border-radius: 2px;
+}
+QSlider::handle:horizontal {
+    width: 14px;
+    height: 14px;
+    margin: -6px 0;
+    border-radius: 7px;
+    background: #2d6cff;
+}
+"""
+
+
+class WidthPopup(QWidget):
+    valueChanged = Signal(int)
+
+    def __init__(self, parent=None):
+        super().__init__(parent, Qt.Popup)
+        self.setObjectName("WidthPop")
+        self.setAttribute(Qt.WA_StyledBackground, True)
+        self.setStyleSheet(WIDTH_STYLE)
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(12, 8, 12, 10)
+        lay.setSpacing(5)
+        self.title = QLabel("线条粗细", self)
+        self.title.setObjectName("WTitle")
+        lay.addWidget(self.title)
+        self.slider = QSlider(Qt.Horizontal, self)
+        self.slider.setRange(1, 40)
+        self.slider.setFixedWidth(172)
+        lay.addWidget(self.slider)
+        self.value = QLabel("3", self)
+        self.value.setObjectName("WTitle")
+        self.value.setAlignment(Qt.AlignCenter)
+        lay.addWidget(self.value)
+        self.slider.valueChanged.connect(self._on_change)
+
+    def _on_change(self, v):
+        self.value.setText(str(v))
+        self.valueChanged.emit(v)
+
+    def open_at(self, gp, title, low, high, cur):
+        self.title.setText(title)
+        self.slider.blockSignals(True)
+        self.slider.setRange(int(low), int(high))
+        self.slider.setValue(int(cur))
+        self.slider.blockSignals(False)
+        self.value.setText(str(int(cur)))
+        self.adjustSize()
+        x = gp.x() - self.width() // 2
+        y = gp.y() - self.height() - 8
+        if x < 6:
+            x = 6
+        if y < 6:
+            y = gp.y() + 40
+        self.move(x, y)
+        self.show()
+        self.raise_()
+        self.activateWindow()
+
 
 class ShotBar(QWidget):
     toolChanged = Signal(str)
     actionRequested = Signal(str)
     colorChanged = Signal(str)
     widthChanged = Signal(int)
+    eraserChanged = Signal(int)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -178,6 +260,7 @@ class ShotBar(QWidget):
         self._tool = key
         if key in self._buttons:
             self._buttons[key].setChecked(True)
+        self._sync_width_tip()
         if emit:
             self.toolChanged.emit(key)
 
@@ -224,28 +307,49 @@ class ShotBar(QWidget):
         return getattr(self, "_color", "#FF3B30")
 
     def _pick_width(self):
-        menu = QMenu(self)
-        menu.setStyleSheet(
-            "QMenu{background:#232328;color:#e6e6ea;border:1px solid rgba(255,255,255,30);}"
-            "QMenu::item{padding:5px 22px;}QMenu::item:selected{background:#2d6cff;}"
-        )
-        for w in (1, 2, 3, 5, 8, 12):
-            act = QAction("%d px" % w, menu)
-            act.setData(w)
-            act.triggered.connect(lambda _=False, v=w: self._apply_width(v))
-            menu.addAction(act)
-        menu.exec(self.width_btn.mapToGlobal(self.width_btn.rect().bottomLeft()))
+        pop = getattr(self, "_wpop", None)
+        if pop is None or pop.parentWidget() is not self.window():
+            pop = WidthPopup(self.window())
+            self._wpop = pop
+        try:
+            pop.valueChanged.disconnect()
+        except Exception:
+            pass
+        gp = self.width_btn.mapToGlobal(self.width_btn.rect().topLeft())
+        if self.current_tool() == "eraser":
+            pop.valueChanged.connect(self._apply_eraser)
+            pop.open_at(gp, "橡皮大小", 8, 140, self.eraser())
+        else:
+            pop.valueChanged.connect(self._apply_width)
+            pop.open_at(gp, "线条粗细", 1, 40, self.width())
 
     def _apply_width(self, w):
         self.set_width(w)
         self.widthChanged.emit(w)
 
+    def _apply_eraser(self, w):
+        self.set_eraser(w)
+        self.eraserChanged.emit(w)
+
     def set_width(self, w):
-        self._width = w
-        self.width_btn.setToolTip("线宽 %d px" % w)
+        self._width = int(w)
+        self._sync_width_tip()
 
     def width(self):
-        return getattr(self, "_width", 3)
+        return int(getattr(self, "_width", 3))
+
+    def set_eraser(self, w):
+        self._eraser = int(w)
+        self._sync_width_tip()
+
+    def eraser(self):
+        return int(getattr(self, "_eraser", 28))
+
+    def _sync_width_tip(self):
+        if self.current_tool() == "eraser":
+            self.width_btn.setToolTip("橡皮大小 %d px" % self.eraser())
+        else:
+            self.width_btn.setToolTip("线宽 %d px（点击滑动调整）" % self.width())
 
     def set_size_text(self, text):
         self.size_label.setText(text)

@@ -154,34 +154,80 @@ def _resample(pts, step=2.0):
     return out
 
 
-def _leaf_fan(pts):
-    if len(pts) < 3:
+def leaf_of(it):
+    st = (it.get("extra") or {}).get("leaf")
+    return st if isinstance(st, dict) else None
+
+
+def leaf_path(it):
+    st = leaf_of(it)
+    if not st:
         return None
-    p0 = pts[0]
-    base = pts[1]
-    cur = pts[2]
-    r1 = math.hypot(base.x() - p0.x(), base.y() - p0.y())
-    r2 = math.hypot(cur.x() - p0.x(), cur.y() - p0.y())
-    if r1 < 1.0 or r2 < 1.0:
+    c = st.get("c")
+    r = float(st.get("r") or 0.0)
+    spans = st.get("spans") or []
+    if c is None or r < 0.8 or not spans:
         return None
-    a1 = math.atan2(base.y() - p0.y(), base.x() - p0.x())
-    a2 = math.atan2(cur.y() - p0.y(), cur.x() - p0.x())
-    span = a2 - a1
-    while span > math.pi:
-        span -= 2 * math.pi
-    while span < -math.pi:
-        span += 2 * math.pi
-    if abs(span) < 0.004:
+    path = QPainterPath()
+    path.setFillRule(Qt.WindingFill)
+    for span in spans:
+        try:
+            a0 = float(span[0])
+            a1 = float(span[1])
+        except Exception:
+            continue
+        if abs(a1 - a0) < 0.004:
+            continue
+        n = max(3, int(abs(a1 - a0) * 40))
+        wedge = QPainterPath(c)
+        for i in range(1, n + 1):
+            a = a0 + (a1 - a0) * i / float(n)
+            wedge.lineTo(QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a)))
+        wedge.closeSubpath()
+        path.addPath(wedge)
+    return None if path.isEmpty() else path
+
+
+def circle_poly(c, r, n=28):
+    r = max(1.0, float(r))
+    out = []
+    for i in range(n):
+        a = 2 * math.pi * i / float(n)
+        out.append(QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a)))
+    return out
+
+
+def add_cut(it, poly, cap=600):
+    if not poly or len(poly) < 3:
+        return it
+    out = dict(it)
+    extra = dict(it.get("extra") or {})
+    cuts = list(extra.get("cuts") or [])
+    cuts.append([QPointF(q) for q in poly])
+    if len(cuts) > cap:
+        cuts = cuts[-cap:]
+    extra["cuts"] = cuts
+    out["extra"] = extra
+    return out
+
+
+def cut_path(it):
+    cuts = (it.get("extra") or {}).get("cuts") or []
+    if not cuts:
         return None
-    n = max(8, int(abs(span) * 40))
-    path = QPainterPath(p0)
-    for i in range(1, n + 1):
-        t = i / float(n)
-        a = a1 + span * t
-        r = r1 + (r2 - r1) * t
-        path.lineTo(QPointF(p0.x() + r * math.cos(a), p0.y() + r * math.sin(a)))
-    path.closeSubpath()
-    return path
+    path = QPainterPath()
+    path.setFillRule(Qt.OddEvenFill)
+    ok = False
+    for poly in cuts:
+        if not poly or len(poly) < 3:
+            continue
+        pp = QPainterPath(poly[0])
+        for q in poly[1:]:
+            pp.lineTo(q)
+        pp.closeSubpath()
+        path.addPath(pp)
+        ok = True
+    return path if ok else None
 
 
 def item_bounds(it):
@@ -228,7 +274,12 @@ def item_bounds(it):
             r = r.united(QRectF(b))
         return r
     if k == "leaf":
-        path = _leaf_fan(pts)
+        st = leaf_of(it) or {}
+        c = st.get("c")
+        r = float(st.get("r") or 0.0)
+        if c is not None and r > 0:
+            return QRectF(c.x() - r, c.y() - r, r * 2, r * 2)
+        path = leaf_path(it)
         if path is not None:
             return path.boundingRect().adjusted(-2, -2, 2, 2)
     if not pts:
@@ -252,6 +303,20 @@ def offset_item(it, dx, dy):
     boxes = extra.get("boxes")
     if boxes:
         extra["boxes"] = [QRectF(b).translated(dx, dy) for b in boxes]
+        out["extra"] = extra
+    st = extra.get("leaf")
+    if isinstance(st, dict):
+        st2 = dict(st)
+        c = st.get("c")
+        if c is not None:
+            st2["c"] = QPointF(c.x() + dx, c.y() + dy)
+        extra["leaf"] = st2
+        out["extra"] = extra
+    cuts = extra.get("cuts")
+    if cuts:
+        extra["cuts"] = [
+            [QPointF(q.x() + dx, q.y() + dy) for q in poly] for poly in cuts
+        ]
         out["extra"] = extra
     return out
 
@@ -287,6 +352,22 @@ def scale_item(it, k, anchor=None):
                              r.width() * k, r.height() * k))
         extra["boxes"] = nb
         out["extra"] = extra
+    st = extra.get("leaf")
+    if isinstance(st, dict):
+        st2 = dict(st)
+        c = st.get("c")
+        if c is not None:
+            st2["c"] = QPointF(ax + (c.x() - ax) * k, ay + (c.y() - ay) * k)
+        st2["r"] = max(1.0, float(st.get("r") or 0.0) * k)
+        extra["leaf"] = st2
+        out["extra"] = extra
+    cuts = extra.get("cuts")
+    if cuts:
+        extra["cuts"] = [
+            [QPointF(ax + (q.x() - ax) * k, ay + (q.y() - ay) * k) for q in poly]
+            for poly in cuts
+        ]
+        out["extra"] = extra
     if it.get("kind") in ("text", "number", "watermark"):
         out["size"] = max(8, float(it.get("size", 18)) * k)
     return out
@@ -311,6 +392,23 @@ def _pen(it):
 
 
 def _paint_one(p, it, base, dpr):
+    cuts = cut_path(it)
+    if cuts is None:
+        _paint_shape(p, it, base, dpr)
+        return
+    p.save()
+    try:
+        region = p.clipPath()
+        if region.isEmpty():
+            region = QPainterPath()
+            region.addRect(QRectF(-1000000.0, -1000000.0, 2000000.0, 2000000.0))
+        p.setClipPath(region.subtracted(cuts))
+        _paint_shape(p, it, base, dpr)
+    finally:
+        p.restore()
+
+
+def _paint_shape(p, it, base, dpr):
     k = it["kind"]
     pts = it["pts"]
     if not pts and k not in ("watermark", "retype"):
@@ -370,7 +468,7 @@ def _paint_one(p, it, base, dpr):
         return
 
     if k == "leaf":
-        path = _leaf_fan(pts)
+        path = leaf_path(it)
         if path is None:
             return
         p.setPen(Qt.NoPen)
