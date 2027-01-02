@@ -22,6 +22,9 @@ def _dpi():
 
 _dpi()
 
+os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
+os.environ.setdefault("OMP_NUM_THREADS", "4")
+
 from PySide6.QtCore import QObject, QPoint, QRect, QThread, QTimer, Qt, Signal
 from PySide6.QtGui import QAction, QGuiApplication, QImage
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
@@ -469,6 +472,9 @@ class MainApp(QObject):
             self._pending = text
 
     def show_window(self):
+        from app.logbook import trace
+
+        trace("main window show")
         self.window.show_and_raise()
         if self._pending:
             self.window.set_status(self._pending)
@@ -497,6 +503,9 @@ class MainApp(QObject):
             self.show_window()
 
     def _on_hotkey(self, name):
+        from app.logbook import trace
+
+        trace("hotkey %s" % name)
         if name == "hotkey_shot":
             self.take_shot()
         elif name == "hotkey_longshot":
@@ -1038,6 +1047,48 @@ class MainApp(QObject):
         self.app.quit()
 
 
+def _install_seh_log(f):
+    import ctypes
+    import traceback
+
+    class _Record(ctypes.Structure):
+        _fields_ = [("code", ctypes.c_ulong), ("flags", ctypes.c_ulong), ("inner", ctypes.c_void_p),
+                    ("addr", ctypes.c_void_p), ("params", ctypes.c_void_p), ("count", ctypes.c_ulong)]
+
+    class _Pointers(ctypes.Structure):
+        _fields_ = [("record", ctypes.POINTER(_Record)), ("context", ctypes.c_void_p)]
+
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetModuleHandleExW.argtypes = [ctypes.c_ulong, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+    kernel32.GetModuleFileNameW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_ulong]
+
+    def _handler(info):
+        try:
+            rec = ctypes.cast(info, ctypes.POINTER(_Pointers)).contents
+            r = rec.record.contents
+            code = int(r.code) & 0xFFFFFFFF
+            addr = int(r.addr or 0)
+            mod = ctypes.c_void_p()
+            name = ctypes.create_unicode_buffer(512)
+            modname = "?"
+            if kernel32.GetModuleHandleExW(0x4, ctypes.c_void_p(addr), ctypes.byref(mod)):
+                kernel32.GetModuleFileNameW(mod, name, 512)
+                modname = name.value
+            f.write("[seh] code=0x%08X addr=0x%X module=%s\n" % (code, addr, modname))
+            f.flush()
+        except Exception:
+            try:
+                f.write("[seh] handler failed\n" + traceback.format_exc())
+                f.flush()
+            except Exception:
+                pass
+        return 0
+
+    global _SEH_HANDLER
+    _SEH_HANDLER = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(_handler)
+    kernel32.SetUnhandledExceptionFilter(ctypes.cast(_SEH_HANDLER, ctypes.c_void_p))
+
+
 def _install_crash_log():
     import faulthandler
     import tempfile
@@ -1074,7 +1125,70 @@ def _install_crash_log():
         sys.__excepthook__(t, v, tb)
 
     sys.excepthook = _hook
+
+    def _unraisable(u):
+        try:
+            f.write("[unraisable] %s %r\n" % (getattr(u, "err_msg", ""), getattr(u, "exc_value", None)))
+            f.flush()
+        except Exception:
+            pass
+
+    sys.unraisablehook = _unraisable
+
+    try:
+        from PySide6.QtCore import QtMsgType, qInstallMessageHandler
+
+        def _qt_log(mode, ctx, msg):
+            if mode in (QtMsgType.QtFatalMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtWarningMsg):
+                try:
+                    f.write("[qt %s] %s\n" % (mode.name, msg))
+                    f.flush()
+                except Exception:
+                    pass
+
+        qInstallMessageHandler(_qt_log)
+    except Exception:
+        pass
+
+    try:
+        from app.logbook import bind
+
+        bind(f)
+    except Exception:
+        pass
+
+    try:
+        _install_seh_log(f)
+    except Exception:
+        pass
     return f
+
+
+def _ocr_selftest():
+    from PySide6.QtGui import QColor, QFont, QImage, QPainter
+
+    img = QImage(1200, 760, QImage.Format_RGB32)
+    img.fill(QColor("#ffffff"))
+    p = QPainter(img)
+    p.setPen(QColor("#1b1b1f"))
+    f = QFont("Microsoft YaHei UI")
+    f.setPixelSize(30)
+    p.setFont(f)
+    y = 80
+    for i in range(4):
+        p.drawText(60, y, "识别文字压力测试 第 %d 行 ABCDEFGH 0123456789" % (i + 1))
+        y += 150
+    p.end()
+    from app.ocr.engine import OcrEngine
+
+    if not OcrEngine.available():
+        print("OCR unavailable:", OcrEngine.error_text(), flush=True)
+        return 2
+    blocks = OcrEngine.recognize_blocks_tiled(img)
+    print("selftest blocks", len(blocks), flush=True)
+    for box, text, score in blocks[:6]:
+        print("   ", text, round(float(score), 2), flush=True)
+    return 0
 
 
 def main():
@@ -1087,6 +1201,8 @@ def main():
     app.setApplicationDisplayName(APP_TITLE)
     app.setQuitOnLastWindowClosed(False)
     app.setWindowIcon(make_app_icon())
+    if "--ocr-selftest" in sys.argv:
+        return _ocr_selftest()
 
     sock = QLocalSocket()
     sock.connectToServer(APP_KEY)
@@ -1121,7 +1237,7 @@ def main():
 _CRASH_FILE = None
 
 
-_CRASH_FILE = None
+_SEH_HANDLER = None
 
 
 if __name__ == "__main__":

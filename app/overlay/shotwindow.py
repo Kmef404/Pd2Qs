@@ -308,6 +308,9 @@ class ShotOverlay(QWidget):
         self.setAttribute(Qt.WA_DeleteOnClose)
         self.setMouseTracking(True)
         self.setCursor(Qt.CrossCursor)
+        from ..logbook import trace
+
+        trace("overlay open mode=%s" % mode)
         self.mode = mode
         self.shots = capture_all()
         if not self.shots:
@@ -1056,6 +1059,9 @@ class ShotOverlay(QWidget):
         self._enter_text_mode()
 
     def do_translate(self):
+        from ..logbook import trace
+
+        trace("translate: open %dx%d" % (self.sel.width(), self.sel.height()))
         if self.sel.isNull() or self.sel.width() < 2:
             return
         if self.text_layer is not None and self.text_layer.isVisible():
@@ -1189,6 +1195,9 @@ class ShotOverlay(QWidget):
                 "缺少本地 OCR 组件：%s" % OcrEngine.error_text(),
             )
             return
+        from ..logbook import trace
+
+        trace("text mode: submit %dx%d" % (img.width(), img.height()))
         runner = OcrRunner.instance()
         for sig, slot in (
             (runner.finished, self._on_text_blocks),
@@ -1233,6 +1242,9 @@ class ShotOverlay(QWidget):
         self._show_ocr_tip("正在识别文字 %d/%d" % (done, max(1, total)))
 
     def _on_text_blocks(self, job, blocks, err):
+        from ..logbook import trace
+
+        trace("text mode: done job=%s blocks=%d err=%s" % (job, len(blocks or []), err))
         if not job or job != self._ocr_job:
             return
         self._ocr_job = 0
@@ -2835,6 +2847,9 @@ class ShotOverlay(QWidget):
         self.finish()
 
     def finish(self):
+        from ..logbook import trace
+
+        trace("overlay finish")
         self.hide()
         self.close()
 

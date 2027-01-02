@@ -22,6 +22,9 @@ class RegionFrame(QWidget):
         self.text = ""
 
     def start(self, area, gif=False, text=""):
+        from ..logbook import trace
+
+        trace("record frame start gif=%s %dx%d" % (gif, area.width(), area.height()))
         self.area = QRect(area)
         if self.area.isNull() or self.area.width() < 4 or self.area.height() < 4:
             return

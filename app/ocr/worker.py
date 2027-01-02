@@ -17,6 +17,9 @@ class _Task(QRunnable):
 
     def run(self):
         from .engine import OcrEngine
+        from ..logbook import trace
+
+        trace("worker: start job=%d %s %dx%d" % (self.job, self.kind, self.img.width(), self.img.height()))
 
         blocks = []
         err = ""
@@ -29,6 +32,7 @@ class _Task(QRunnable):
                 )
         except Exception as e:
             err = "%s: %s" % (type(e).__name__, e)
+        trace("worker: end job=%d blocks=%d err=%s" % (self.job, len(blocks or []), err))
         self.sig.done.emit(self.job, blocks, err)
 
 
