@@ -761,14 +761,15 @@ class MainApp(QObject):
         self._clear_overlay()
         self.make_pin(img)
 
-    def _on_translated(self, img, pos):
+    def _on_translated(self, img, pos, text=""):
         self._clear_overlay()
-        self.make_pin(img, None, pos)
+        self.make_pin(img, None, pos, text)
 
-    def make_pin(self, img, dpr=None, pos=None):
+    def make_pin(self, img, dpr=None, pos=None, text=""):
         if dpr is None:
             dpr = QGuiApplication.primaryScreen().devicePixelRatio()
         pw = PinWindow(img, dpr, pos)
+        pw.set_text(text)
         pw.closed.connect(self._remove_pin)
         pw.clearAllRequested.connect(self.clear_pins)
         self.pins.append(pw)

@@ -10,3 +10,4 @@ models/
 *.argosmodel
 ffmpeg.exe
 assets/_ico_tmp/
+/*.png

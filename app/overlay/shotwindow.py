@@ -291,7 +291,7 @@ class ShotOverlay(QWidget):
     copied = Signal(QImage)
     saved = Signal(QImage)
     pinned = Signal(QImage)
-    translated = Signal(QImage, QPoint)
+    translated = Signal(QImage, QPoint, str)
     collageRequested = Signal(QImage)
     regionSelected = Signal(QRect, str)
     notify = Signal(str)
@@ -1379,7 +1379,7 @@ class ShotOverlay(QWidget):
         from ..ocr.translate import translate
 
         dpr = self.sel_dpr or 1.0
-        m = int(round(7 * dpr))
+        m = int(round(10 * dpr))
         orig_sel = QRect(self.sel)
         exp = QRect(self.sel).adjusted(-m, -m, m, m).intersected(self.vrect)
         if exp.width() >= self.sel.width() + 2 and exp.height() >= self.sel.height() + 2:
@@ -1456,7 +1456,7 @@ class ShotOverlay(QWidget):
             self.notify.emit("译文生成失败")
             return
         pos = self.sel.topLeft() + self.vrect.topLeft()
-        self.translated.emit(card, pos)
+        self.translated.emit(card, pos, "\n\n".join(paras))
         self.finish()
 
     def _refine_rows(self, src_img, rows):
@@ -1488,8 +1488,10 @@ class ShotOverlay(QWidget):
                     got = []
                 cand = "".join(str(b[1]) for b in got if str(b[1]).strip()).strip()
                 score = max([float(b[2] or 0) for b in got], default=0.0)
-                if cand and len(cand) > len((text or "").strip()) and score >= 0.55:
-                    best = cand
+                cur = (text or "").strip()
+                if cand and cand != cur and score >= 0.5:
+                    if not cur or cand.endswith(cur) or cand.startswith(cur):
+                        best = cand
             out.append((r, best))
         return out
 

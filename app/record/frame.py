@@ -29,10 +29,10 @@ class RegionFrame(QWidget):
         self.text = text or ""
         self.paused = False
         scr = QGuiApplication.screenAt(self.area.center()) or QGuiApplication.primaryScreen()
-        geo = self.area.adjusted(-16, -34, 16, 16)
         if scr is not None:
-            geo = geo.intersected(scr.geometry())
-        self.setGeometry(geo)
+            self.setGeometry(scr.geometry())
+        else:
+            self.setGeometry(self.area.adjusted(-16, -34, 16, 16))
         self.show()
         self.raise_()
         self.update()
@@ -52,6 +52,13 @@ class RegionFrame(QWidget):
         p.setRenderHint(QPainter.Antialiasing, True)
         off = self.geometry().topLeft()
         r = self.area.translated(-off)
+        whole = QRect(0, 0, self.width(), self.height())
+        p.setPen(Qt.NoPen)
+        p.setBrush(QColor(0, 0, 0, 96))
+        p.drawRect(QRect(whole.left(), whole.top(), whole.width(), max(0, r.top())))
+        p.drawRect(QRect(whole.left(), r.bottom() + 1, whole.width(), max(0, whole.bottom() - r.bottom())))
+        p.drawRect(QRect(whole.left(), r.top(), max(0, r.left()), max(0, r.height())))
+        p.drawRect(QRect(r.right() + 1, r.top(), max(0, whole.right() - r.right()), max(0, r.height())))
         if self.paused:
             col = QColor("#ffc24b")
         elif self.gif:
@@ -85,8 +92,8 @@ class RegionFrame(QWidget):
             bx = r.left() - 3
             by = r.top() - 3 - h - 5
             if by < 2:
-                by = r.top() + 5
-                bx = r.left() + 5
+                by = r.bottom() + 3 + 5
+            bx = max(2, min(bx, self.width() - w - 2))
             p.setPen(Qt.NoPen)
             p.setBrush(QColor(18, 18, 22, 225))
             p.drawRoundedRect(QRect(bx, by, w, h), 5, 5)

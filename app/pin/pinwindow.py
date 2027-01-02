@@ -36,6 +36,7 @@ class PinWindow(QWidget):
         self.flip_v = False
         self.alpha = 1.0
         self.click_through = False
+        self.text = ""
         self._dragging = False
         self._drag_off = QPoint()
         self._resizing = False
@@ -72,6 +73,15 @@ class PinWindow(QWidget):
             )
         self.move(pos)
         self.setWindowTitle("贴图")
+
+    def set_text(self, text):
+        self.text = str(text or "")
+
+    def copy_text(self):
+        if not self.text:
+            return False
+        QApplication.clipboard().setText(self.text)
+        return True
 
     def _base_size(self):
         return QSize(
@@ -317,6 +327,10 @@ class PinWindow(QWidget):
         a_copy = QAction("复制", m)
         a_copy.triggered.connect(self.copy_to_clipboard)
         m.addAction(a_copy)
+        if self.text:
+            a_txt = QAction("复制文字", m)
+            a_txt.triggered.connect(self.copy_text)
+            m.addAction(a_txt)
         a_save = QAction("另存为…", m)
         a_save.triggered.connect(self.save_as)
         m.addAction(a_save)
