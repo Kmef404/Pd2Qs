@@ -1,5 +1,5 @@
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap
+from PySide6.QtGui import QColor, QFont, QIcon, QPainter, QPainterPath, QPen, QPixmap, QPolygonF
 
 _CACHE = {}
 
@@ -391,22 +391,27 @@ def _draw(p, name, color, s):
         p.drawEllipse(QPointF(14.6 * f, 8.5 * f), 0.85 * f, 0.85 * f)
         return
     if name == "vdouble":
-        pen = QPen(QColor(color))
-        pen.setWidthF(2.6 * f)
-        pen.setCapStyle(Qt.FlatCap)
-        p.setPen(pen)
-        p.setBrush(Qt.NoBrush)
-        p.drawLine(QPointF(10 * f, 6.6 * f), QPointF(10 * f, 13.4 * f))
+        outer = QPainterPath()
+        outer.setFillRule(Qt.OddEvenFill)
+        outer.addRoundedRect(QRectF(3.0 * f, 1.8 * f, 14.0 * f, 16.4 * f), 1.4 * f, 1.4 * f)
+        outer.addRoundedRect(QRectF(5.6 * f, 4.4 * f, 8.8 * f, 11.2 * f), 0.9 * f, 0.9 * f)
         p.setBrush(QColor(color))
         p.setPen(Qt.NoPen)
-        top = QPainterPath(QPointF(10 * f, 2.4 * f))
-        top.lineTo(QPointF(13.4 * f, 7.4 * f))
-        top.lineTo(QPointF(6.6 * f, 7.4 * f))
+        p.drawPath(outer)
+        pen = QPen(QColor(color))
+        pen.setWidthF(1.9 * f)
+        pen.setCapStyle(Qt.FlatCap)
+        p.setPen(pen)
+        p.drawLine(QPointF(10 * f, 6.4 * f), QPointF(10 * f, 13.6 * f))
+        p.setPen(Qt.NoPen)
+        top = QPainterPath(QPointF(10 * f, 5.0 * f))
+        top.lineTo(QPointF(12.2 * f, 8.4 * f))
+        top.lineTo(QPointF(7.8 * f, 8.4 * f))
         top.closeSubpath()
         p.drawPath(top)
-        bot = QPainterPath(QPointF(10 * f, 17.6 * f))
-        bot.lineTo(QPointF(13.4 * f, 12.6 * f))
-        bot.lineTo(QPointF(6.6 * f, 12.6 * f))
+        bot = QPainterPath(QPointF(10 * f, 15.0 * f))
+        bot.lineTo(QPointF(12.2 * f, 11.6 * f))
+        bot.lineTo(QPointF(7.8 * f, 11.6 * f))
         bot.closeSubpath()
         p.drawPath(bot)
         return
@@ -423,11 +428,34 @@ def _draw(p, name, color, s):
         p.drawPath(tri)
         return
     if name == "blocks":
-        p.setBrush(Qt.NoBrush)
-        _pen(p, color, 1.6 * f)
-        p.drawRoundedRect(QRectF(2.8 * f, 3.0 * f, 8.2 * f, 14.0 * f), 1.6 * f, 1.6 * f)
-        p.drawRoundedRect(QRectF(12.4 * f, 3.0 * f, 4.8 * f, 6.2 * f), 1.4 * f, 1.4 * f)
-        p.drawRoundedRect(QRectF(12.4 * f, 10.8 * f, 4.8 * f, 6.2 * f), 1.4 * f, 1.4 * f)
+        u = 6.9 * f
+        ox = 3.1 * f
+        oy = 3.1 * f
+        pieces = [
+            [(0, 0), (2, 0), (1, 1)],
+            [(0, 0), (1, 1), (0, 2)],
+            [(2, 0), (2, 1), (1, 1)],
+            [(1, 1), (2, 1), (1.5, 1.5)],
+            [(1, 1), (1.5, 1.5), (1, 2), (0.5, 1.5)],
+            [(1.5, 1.5), (2, 1), (2, 2), (1, 2)],
+            [(0, 2), (0.5, 1.5), (1, 2)],
+        ]
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        for pts in pieces:
+            n = len(pts)
+            cx = sum(v[0] for v in pts) / float(n)
+            cy = sum(v[1] for v in pts) / float(n)
+            poly = QPolygonF(
+                [
+                    QPointF(
+                        ox + (cx + (v[0] - cx) * 0.72) * u,
+                        oy + (cy + (v[1] - cy) * 0.72) * u,
+                    )
+                    for v in pts
+                ]
+            )
+            p.drawPolygon(poly)
         return
 
 
