@@ -268,6 +268,42 @@ def offset_item(it, dx, dy):
     return out
 
 
+def scale_item(it, k, anchor=None):
+    out = dict(it)
+    if anchor is None:
+        b = item_bounds(it)
+        ax = b.center().x()
+        ay = b.center().y()
+    else:
+        ax, ay = anchor
+    pts = it.get("pts") or []
+    if pts:
+        out["pts"] = [QPointF(ax + (q.x() - ax) * k, ay + (q.y() - ay) * k) for q in pts]
+    extra = dict(it.get("extra") or {})
+    rect = extra.get("rect")
+    if rect is not None:
+        r = QRectF(rect)
+        extra["rect"] = QRectF(
+            ax + (r.x() - ax) * k,
+            ay + (r.y() - ay) * k,
+            r.width() * k,
+            r.height() * k,
+        )
+        out["extra"] = extra
+    boxes = extra.get("boxes")
+    if boxes:
+        nb = []
+        for b in boxes:
+            r = QRectF(b)
+            nb.append(QRectF(ax + (r.x() - ax) * k, ay + (r.y() - ay) * k,
+                             r.width() * k, r.height() * k))
+        extra["boxes"] = nb
+        out["extra"] = extra
+    if it.get("kind") in ("text", "number", "watermark"):
+        out["size"] = max(8, float(it.get("size", 18)) * k)
+    return out
+
+
 def paint_items(painter, items, base=None, dpr=1.0):
     for it in items:
         try:

@@ -35,7 +35,14 @@ from ..capture.stitch import append_frame, frame_feature
 from ..config import CFG
 from ..retype import engine as retype_engine
 from ..ui.toolbar import ShotBar
-from .items import item_bounds, new_item, offset_item, paint_items, text_boxes_in_image
+from .items import (
+    item_bounds,
+    new_item,
+    offset_item,
+    paint_items,
+    scale_item,
+    text_boxes_in_image,
+)
 from .retype import RetypePanel
 from .textlayer import LangBar, ResultBox, SelBar, TextLayer, place_near
 
@@ -410,6 +417,11 @@ class ShotOverlay(QWidget):
         self._note_orig = None
         self._undo_snapshot = None
         self.sel_item = None
+        self._wheel_idx = None
+        self._wheel_from = None
+        self._wheel_k = 1.0
+        self._wheel_at = 0.0
+        self._wheel_show = False
         self.color = CFG.get("color") or "#FF3B30"
         self.stroke = int(CFG.get("line_width") or 3)
         self.font_size = int(CFG.get("font_size") or 18)
@@ -554,6 +566,57 @@ class ShotOverlay(QWidget):
         if self.long_active:
             e.accept()
             return
+        if self.retype_on or (
+            self.text_layer is not None and self.text_layer.isVisible()
+        ):
+            e.accept()
+            return
+        pos = e.position().toPoint()
+        if self.sel.isNull() or self.sel.width() < 2 or not self.sel.contains(pos):
+            e.ignore()
+            return
+        idx = self._item_at(pos)
+        if idx is None:
+            e.ignore()
+            return
+        step = e.angleDelta().y()
+        if step == 0:
+            e.accept()
+            return
+        self._wheel_zoom(idx, pos, 1.085 ** (step / 120.0))
+        e.accept()
+
+    def _wheel_zoom(self, idx, pos, factor):
+        import time as _t
+
+        now = _t.monotonic()
+        same = (
+            self._wheel_idx == idx and now - self._wheel_at < 0.9
+        )
+        if not same:
+            self._push_undo()
+            self._wheel_from = self.items[idx]
+            self._wheel_k = 1.0
+        k = self._wheel_k * factor
+        if k < 0.12 or k > 14.0:
+            return
+        anchor = (pos.x() - self.sel.left(), pos.y() - self.sel.top())
+        newit = scale_item(self._wheel_from, k, anchor)
+        b = item_bounds(newit)
+        if b.width() < 6 or b.height() < 6:
+            return
+        self._wheel_k = k
+        self._wheel_idx = idx
+        self._wheel_at = now
+        self.sel_item = idx
+        self._wheel_show = True
+        QTimer.singleShot(1200, self._wheel_hide)
+        self.items[idx] = newit
+        self.update()
+
+    def _wheel_hide(self):
+        self._wheel_show = False
+        self.update()
 
     def mousePressEvent(self, e):
         pos = e.position().toPoint()
@@ -1073,6 +1136,9 @@ class ShotOverlay(QWidget):
         if self.retype_on:
             self._exit_retype_mode()
         self.tool = tool
+        if tool != "move":
+            self.sel_item = None
+            self._wheel_show = False
         self.setCursor(Qt.ArrowCursor if tool == "move" else Qt.CrossCursor)
         self.update()
 
@@ -2841,7 +2907,12 @@ class ShotOverlay(QWidget):
             paint_items(p, self.items, self.base_img, self.sel_dpr)
             if self.draw_item is not None:
                 paint_items(p, [self.draw_item], self.base_img, self.sel_dpr)
-            if self.sel_item is not None and 0 <= self.sel_item < len(self.items):
+            show_box = getattr(self, "_wheel_show", False) or self.tool == "move"
+            if (
+                show_box
+                and self.sel_item is not None
+                and 0 <= self.sel_item < len(self.items)
+            ):
                 try:
                     rb = item_bounds(self.items[self.sel_item]).adjusted(-3, -3, 3, 3)
                     pen = QPen(QColor(255, 170, 0), 1.4, Qt.DashLine)
