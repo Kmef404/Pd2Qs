@@ -34,6 +34,7 @@ from app.overlay.countdown import Countdown
 from app.overlay.shotwindow import ShotOverlay
 from app.pin.pinwindow import PinWindow
 from app.record.bar import RecordBar
+from app.record.frame import RegionFrame
 from app.record.gifjob import GifJob
 from app.record.recorder import FfmpegRecorder, default_ffmpeg, default_record_dir
 from app.ui.appicon import make_app_icon
@@ -90,6 +91,7 @@ class MainApp(QObject):
         self.recorder = FfmpegRecorder(self)
         self.recorder.stopped.connect(self._on_record_stopped)
         self.recbar = RecordBar()
+        self.recframe = RegionFrame()
         self.recbar.pauseToggled.connect(self.toggle_pause)
         self.recbar.stopClicked.connect(self.stop_recording)
         self.recbar.hideClicked.connect(self.recbar.hide)
@@ -921,6 +923,7 @@ class MainApp(QObject):
             return
         self.a_stop.setEnabled(True)
         self.recbar.start("%d × %d" % (rect_phys[2], rect_phys[3]), anchor)
+        self.recframe.start(anchor, gif=gif, text="%s %d × %d" % ("GIF 录制中" if gif else "录制中", rect_phys[2], rect_phys[3]))
         self.rec_timer.start(200)
         if gif:
             self.status("开始录 GIF %d × %d，停止后自动转成动图" % (rect_phys[2], rect_phys[3]), 4000)
@@ -933,14 +936,17 @@ class MainApp(QObject):
         if self.recorder.paused:
             self.recorder.resume()
             self.recbar.set_paused(False)
+            self.recframe.set_paused(False)
         else:
             self.recorder.pause()
             self.recbar.set_paused(True)
+            self.recframe.set_paused(True)
 
     def stop_recording(self):
         if not self.recorder.is_running():
             self.rec_timer.stop()
             self.recbar.hide()
+            self.recframe.hide()
             self.a_stop.setEnabled(False)
             return
         self.recorder.stop()
@@ -953,7 +959,9 @@ class MainApp(QObject):
     def _on_record_stopped(self, path, ok, dur):
         self.rec_timer.stop()
         self.recbar.set_paused(False)
+        self.recframe.set_paused(False)
         self.recbar.hide()
+        self.recframe.hide()
         self.a_stop.setEnabled(False)
         self._ball_resume()
         if ok and self.gif_mode and path:

@@ -13,6 +13,26 @@ def _pen(p, color, w=1.6, cap=Qt.RoundCap):
     p.setBrush(Qt.NoBrush)
 
 
+def _glyph(p, ch, color, x, y, h, bold=True):
+    fnt = QFont("Microsoft YaHei UI")
+    fnt.setPixelSize(max(8, int(round(float(h) * 1.42))))
+    fnt.setBold(bold)
+    path = QPainterPath()
+    path.addText(0, 0, fnt, ch)
+    br = path.boundingRect()
+    if br.height() <= 0 or br.width() <= 0:
+        return
+    k = float(h) / br.height()
+    p.save()
+    p.translate(x, y)
+    p.scale(k, k)
+    p.translate(-br.left(), -br.top())
+    p.setPen(Qt.NoPen)
+    p.setBrush(QColor(color))
+    p.drawPath(path)
+    p.restore()
+
+
 def _draw(p, name, color, s):
     f = s / 20.0
     _pen(p, color, 1.7 * f)
@@ -203,20 +223,8 @@ def _draw(p, name, color, s):
         p.drawText(QRectF(2.4 * f, 2.0 * f, 15.2 * f, 15.2 * f), Qt.AlignCenter, "改")
         return
     if name == "trans":
-        _pen(p, color, 1.5 * f)
-        p.drawLine(QPointF(4.0 * f, 1.2 * f), QPointF(4.0 * f, 2.4 * f))
-        p.drawLine(QPointF(0.4 * f, 4.1 * f), QPointF(7.7 * f, 4.1 * f))
-        path = QPainterPath(QPointF(4.0 * f, 4.7 * f))
-        path.lineTo(0.4 * f, 11.4 * f)
-        p.drawPath(path)
-        path = QPainterPath(QPointF(4.0 * f, 4.5 * f))
-        path.lineTo(8.4 * f, 10.9 * f)
-        p.drawPath(path)
-        path = QPainterPath(QPointF(8.1 * f, 18.4 * f))
-        path.lineTo(10.3 * f, 9.1 * f)
-        path.lineTo(12.5 * f, 18.4 * f)
-        p.drawPath(path)
-        p.drawLine(QPointF(8.9 * f, 14.7 * f), QPointF(11.7 * f, 14.7 * f))
+        _glyph(p, "文", color, 0.28 * s, 0.02 * s, 0.62 * s)
+        _glyph(p, "A", color, 0.46 * s, 0.50 * s, 0.36 * s)
         return
     if name == "longshot":
         p.drawRect(QRectF(6.4 * f, 2.6 * f, 7.2 * f, 11.0 * f))
