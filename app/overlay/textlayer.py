@@ -1,12 +1,12 @@
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QGuiApplication, QTextCursor
+from PySide6.QtGui import QGuiApplication, QTextCursor, QTextOption
 from PySide6.QtWidgets import (
     QComboBox,
     QFrame,
     QHBoxLayout,
     QLabel,
+    QPlainTextEdit,
     QPushButton,
-    QTextBrowser,
     QTextEdit,
     QVBoxLayout,
 )
@@ -16,7 +16,7 @@ QFrame#Glass { background: rgba(26,26,31,242); border: 1px solid rgba(255,255,25
     border-radius: 10px; }
 QLabel { color: #cfcfd8; font-family: "Microsoft YaHei UI"; font-size: 12px;
     background: transparent; }
-QTextBrowser { background: rgba(17,17,21,238); color: #eaeaf0;
+QPlainTextEdit { background: rgba(17,17,21,238); color: #eaeaf0;
     border: 1px solid rgba(255,255,255,22); border-radius: 8px;
     selection-background-color: rgba(45,108,255,190); selection-color: #ffffff;
     font-family: "Microsoft YaHei UI"; font-size: 14px; padding: 8px; }
@@ -88,9 +88,12 @@ class TextLayer(QFrame):
             head.addWidget(b)
         lay.addLayout(head)
 
-        self.browser = QTextBrowser()
-        self.browser.setOpenLinks(False)
-        self.browser.setReadOnly(False)
+        self.browser = QPlainTextEdit()
+        self.browser.setReadOnly(True)
+        self.browser.setFrameShape(QFrame.NoFrame)
+        self.browser.setLineWrapMode(QPlainTextEdit.WidgetWidth)
+        self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)
+        self.browser.document().setDocumentMargin(10)
         lay.addWidget(self.browser, 1)
 
         b_all.clicked.connect(self._all)
@@ -109,6 +112,10 @@ class TextLayer(QFrame):
     def set_text(self, text):
         self.browser.setPlainText(text)
         self.title.setText("识别到的文字 · %d 字符" % len(text or ""))
+
+    def set_loading(self):
+        self.browser.setPlainText("")
+        self.title.setText("正在识别文字…")
 
     def text(self):
         return self.browser.toPlainText()

@@ -1209,6 +1209,13 @@ class ShotOverlay(QWidget):
                 pass
             sig.connect(slot)
         QApplication.setOverrideCursor(Qt.WaitCursor)
+        self._ocr_ready = True
+        self.text_blocks = []
+        self.text_src = ""
+        self._ensure_text_layer()
+        self.text_layer.set_loading()
+        trace("text mode: layer loading")
+        self._ocr_ready = False
         self._show_ocr_tip("正在识别文字…")
         self._ocr_job = runner.submit(img, "tiled")
 
@@ -1244,7 +1251,10 @@ class ShotOverlay(QWidget):
     def _on_text_blocks(self, job, blocks, err):
         from ..logbook import trace
 
-        trace("text mode: done job=%s blocks=%d err=%s" % (job, len(blocks or []), err))
+        from ..ocr.worker import _mem_mb
+
+        trace("text mode: done job=%s blocks=%d err=%s mem=%s"
+              % (job, len(blocks or []), err, _mem_mb()))
         if not job or job != self._ocr_job:
             return
         self._ocr_job = 0
@@ -1256,16 +1266,23 @@ class ShotOverlay(QWidget):
         if not blocks:
             self.notify.emit("这一块没有识别到文字")
             return
-        rows = self._rows_from_blocks(blocks)
-        text = "\n".join(t for _, t in rows if (t or "").strip())
-        self.text_blocks = rows
-        self.text_src = text
-        self._ocr_ready = True
-        self._ensure_text_layer()
-        self.text_layer.set_text(text)
-        self.setCursor(Qt.IBeamCursor)
-        self._update_bar_pos()
-        self.update()
+        try:
+            rows = self._rows_from_blocks(blocks)
+            text = "\n".join(t for _, t in rows if (t or "").strip())
+            self.text_blocks = rows
+            self.text_src = text
+            self._ocr_ready = True
+            trace("text mode: rows=%d" % len(rows))
+            self._ensure_text_layer()
+            trace("text mode: layer ready")
+            self.text_layer.set_text(text)
+            trace("text mode: text set %d chars" % len(text))
+            self.setCursor(Qt.IBeamCursor)
+            self._update_bar_pos()
+            self.update()
+            trace("text mode: painted request")
+        except Exception as e:
+            trace("text mode: fail %s: %s" % (type(e).__name__, e))
 
     def _ensure_text_layer(self):
         if self.text_layer is None:

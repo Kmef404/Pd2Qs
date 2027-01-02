@@ -1191,6 +1191,100 @@ def _ocr_selftest():
     return 0
 
 
+def _ocr_flow_selftest(mode="full"):
+    from PySide6.QtCore import QEventLoop, QRect, QTimer
+
+    from app.overlay.shotwindow import ShotOverlay
+
+    if mode == "nolayer":
+        ShotOverlay._ensure_text_layer = lambda self: None
+    elif mode == "notext":
+        ShotOverlay._ensure_text_layer = lambda self: None
+        ShotOverlay._layout_text_layer = lambda self: None
+
+    ov = ShotOverlay("shot")
+    ov.show()
+    ov.raise_()
+    w, h = ov.vrect.width(), ov.vrect.height()
+    ov.sel = QRect(int(w * 0.04), int(h * 0.04), int(w * 0.9), int(h * 0.9))
+    ov.sel_dpr = float(ov.devicePixelRatioF() or 1.0)
+    ov.sel_locked = True
+    ov.update()
+    loop = QEventLoop()
+    st = {"done": 0.0}
+
+    def tick():
+        from app.logbook import trace
+
+        now = __import__("time").time()
+        if ov._ocr_ready and not st["done"]:
+            st["done"] = now
+            trace("flow: ocr ready rows=%d" % len(ov.text_blocks))
+        if st["done"] and now - st["done"] > 5.0:
+            loop.quit()
+
+    t = QTimer()
+    t.timeout.connect(tick)
+    t.start(120)
+    QTimer.singleShot(120000, loop.quit)
+    from app.logbook import trace
+
+    trace("flow: submit %s %dx%d" % (mode, ov.sel.width(), ov.sel.height()))
+    ov._enter_text_mode()
+    loop.exec()
+    trace("flow: survived rows=%d" % len(ov.text_blocks))
+    ov.close()
+    print("flow ok", mode, len(ov.text_blocks), flush=True)
+    return 0
+
+
+def _ocr_flow_real(app):
+    import time
+
+    from PySide6.QtCore import QEventLoop, QRect, QTimer
+
+    from app.logbook import trace
+
+    holder = {}
+
+    def got():
+        holder["app"] = MainApp(app, tray_only=True)
+        QTimer.singleShot(600, holder["app"].take_shot)
+
+    QTimer.singleShot(400, got)
+    loop = QEventLoop()
+    st = {"overlay": None, "done": 0.0}
+
+    def tick():
+        a = holder.get("app")
+        if a is None:
+            return
+        ov = a.overlay
+        if ov is not None and st["overlay"] is not ov:
+            st["overlay"] = ov
+            trace("real: overlay up")
+            w, h = ov.vrect.width(), ov.vrect.height()
+            ov.sel = QRect(int(w * 0.04), int(h * 0.04), int(w * 0.9), int(h * 0.9))
+            ov.sel_dpr = float(ov.devicePixelRatioF() or 1.0)
+            ov.sel_locked = True
+            ov.update()
+            QTimer.singleShot(200, ov._enter_text_mode)
+        if ov is not None and ov._ocr_ready and not st["done"]:
+            st["done"] = time.time()
+            trace("real: ocr ready rows=%d" % len(ov.text_blocks))
+        if st["done"] and time.time() - st["done"] > 5.0:
+            loop.quit()
+
+    t = QTimer()
+    t.timeout.connect(tick)
+    t.start(150)
+    QTimer.singleShot(120000, loop.quit)
+    loop.exec()
+    trace("real: survived")
+    print("real flow ok", flush=True)
+    return 0
+
+
 def main():
     global _CRASH_FILE
     _CRASH_FILE = _install_crash_log()
@@ -1203,6 +1297,12 @@ def main():
     app.setWindowIcon(make_app_icon())
     if "--ocr-selftest" in sys.argv:
         return _ocr_selftest()
+    for a in sys.argv[1:]:
+        if a.startswith("--flow="):
+            arg = a.split("=", 1)[1]
+            if arg == "real":
+                return _ocr_flow_real(app)
+            return _ocr_flow_selftest(arg)
 
     sock = QLocalSocket()
     sock.connectToServer(APP_KEY)
