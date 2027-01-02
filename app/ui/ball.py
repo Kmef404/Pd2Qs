@@ -235,8 +235,16 @@ class RadialMenu(QWidget):
     def _choose(self, key):
         if self.closing:
             return
-        self.pending = key
-        self.retract()
+        self.pending = None
+        self.closing = True
+        self.opening = False
+        self.timer.stop()
+        self.watch.stop()
+        for b in self.btns:
+            b.hide()
+        self.hide()
+        self.picked.emit(key)
+        QTimer.singleShot(0, self.close)
 
     def _tick(self):
         el = time.monotonic() - self.started
@@ -704,6 +712,11 @@ class FloatingBall(QWidget):
         m.popup()
 
     def _on_pick(self, key):
+        self.menu = None
+        try:
+            self.hide()
+        except RuntimeError:
+            pass
         self.action.emit(key)
 
     def _menu_gone(self):

@@ -472,6 +472,23 @@ class ShotOverlay(QWidget):
                 return
         super().keyPressEvent(e)
 
+    def event(self, e):
+        n = getattr(self, "_ev_left", 0)
+        if n > 0:
+            t = e.type()
+            if t not in (
+                QEvent.MouseMove,
+                QEvent.Paint,
+                QEvent.UpdateRequest,
+                QEvent.HoverMove,
+                QEvent.WindowActivate,
+            ):
+                from ..logbook import trace
+
+                trace("ev %s" % t.name)
+                self._ev_left = n - 1
+        return super().event(e)
+
     def wheelEvent(self, e):
         if self.long_active:
             e.accept()
@@ -500,6 +517,9 @@ class ShotOverlay(QWidget):
             self._mouse = pos
             if e.button() == Qt.RightButton:
                 self._exit_text_mode()
+                from ..logbook import trace
+
+                trace("right click back: returned")
                 return
             return
 
@@ -1755,7 +1775,8 @@ class ShotOverlay(QWidget):
                 pass
         trace("exit text: widgets hidden")
         self.setCursor(Qt.CrossCursor)
-        self.update()
+        self._ev_left = 40
+        QTimer.singleShot(0, self.update)
         trace("exit text: done")
 
     def _block_at(self, pos):
@@ -2655,7 +2676,7 @@ class ShotOverlay(QWidget):
 
         n = getattr(self, "_paint_n", 0)
         self._paint_n = n + 1
-        if self._ocr_ready and n < 6:
+        if self._ocr_ready and n < 60:
             trace("paint begin #%d %dx%d" % (n, self.width(), self.height()))
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -2732,7 +2753,7 @@ class ShotOverlay(QWidget):
         if self.mode == "shot" and (self.sel.isNull() or self.sel.width() < 2):
             self._draw_magnifier(p, getattr(self, "_mouse", None))
 
-        if self._ocr_ready and n < 6:
+        if self._ocr_ready and n < 60:
             trace("paint end #%d" % n)
 
         txt = getattr(self, "_toast_text", None)

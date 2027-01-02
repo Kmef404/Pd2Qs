@@ -592,7 +592,7 @@ class MainApp(QObject):
     def _run_later(self, key, fn):
         d = self._delay_of(key)
         if d <= 0:
-            QTimer.singleShot(140, fn)
+            QTimer.singleShot(210, fn)
             return
         self._close_countdown()
         cd = Countdown(d, "秒后开始，点一下这里取消")
@@ -686,14 +686,14 @@ class MainApp(QObject):
             return
         self._ball_suspend()
         self._hide_window()
-        QTimer.singleShot(140, lambda: self._spawn_overlay("longshot"))
+        QTimer.singleShot(210, lambda: self._spawn_overlay("longshot"))
 
     def take_ocr(self):
         if self.overlay is not None:
             return
         self._ball_suspend()
         self._hide_window()
-        QTimer.singleShot(140, lambda: self._spawn_overlay("ocr"))
+        QTimer.singleShot(210, lambda: self._spawn_overlay("ocr"))
 
     def take_translate(self):
         if self.overlay is not None:
@@ -707,7 +707,7 @@ class MainApp(QObject):
             return
         self._ball_suspend()
         self._hide_window()
-        QTimer.singleShot(140, lambda: self._spawn_overlay("translate"))
+        QTimer.singleShot(210, lambda: self._spawn_overlay("translate"))
 
     def _clear_overlay(self):
         self.overlay = None
