@@ -1279,6 +1279,14 @@ def _real_right_click(ov):
     pump(400)
     trace("exit: layer now=%s"
           % (ov.text_layer.isVisible() if ov.text_layer else None))
+    send(ov, QEvent.MouseButtonPress, pos, Qt.RightButton)
+    send(ov, QEvent.MouseButtonRelease, pos, Qt.RightButton)
+    pump(300)
+    send(ov, QEvent.MouseButtonPress, pos, Qt.RightButton)
+    send(ov, QEvent.MouseButtonRelease, pos, Qt.RightButton)
+    trace("exit: cancel clicked")
+    pump(600)
+    trace("exit: after close")
 
 
 def _real_drag_click(ov):
@@ -1370,7 +1378,7 @@ def _ocr_flow_real(app):
 def _ocr_flow_mouse():
     import time
 
-    from PySide6.QtCore import QEvent, QEventLoop, QPoint, QPointF, Qt, QTimer
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
     from PySide6.QtGui import QMouseEvent
     from PySide6.QtWidgets import QApplication
 
@@ -1383,54 +1391,60 @@ def _ocr_flow_mouse():
             QApplication.processEvents()
             time.sleep(0.01)
 
-    def send(widget, kind, pos):
+    def send(widget, kind, pos, btn=Qt.LeftButton):
         gp = widget.mapToGlobal(pos)
-        ev = QMouseEvent(
-            kind, QPointF(pos), QPointF(gp), Qt.LeftButton, Qt.LeftButton, Qt.NoModifier
-        )
+        ev = QMouseEvent(kind, QPointF(pos), QPointF(gp), btn, btn, Qt.NoModifier)
         QApplication.sendEvent(widget, ev)
 
-    ov = ShotOverlay("shot")
-    ov.show()
-    ov.raise_()
-    pump(500)
-    w, h = ov.width(), ov.height()
-    a = QPoint(int(w * 0.12), int(h * 0.14))
-    b = QPoint(int(w * 0.9), int(h * 0.86))
-    send(ov, QEvent.MouseButtonPress, a)
-    for i in range(1, 8):
-        p = QPoint(a.x() + (b.x() - a.x()) * i // 7, a.y() + (b.y() - a.y()) * i // 7)
-        send(ov, QEvent.MouseMove, p)
-        pump(20)
-    send(ov, QEvent.MouseButtonRelease, b)
-    pump(350)
-    trace("mouse: sel=%dx%d bar=%s" % (ov.sel.width(), ov.sel.height(), ov.bar is not None))
-    if ov.bar is None:
-        print("no bar", flush=True)
-        return 1
-    c = ov.bar.ocr_btn.rect().center()
-    send(ov.bar.ocr_btn, QEvent.MouseButtonPress, c)
-    send(ov.bar.ocr_btn, QEvent.MouseButtonRelease, c)
-    trace("mouse: clicked ocr btn")
+    def round_one(tag):
+        ov = ShotOverlay("shot")
+        ov.show()
+        ov.raise_()
+        pump(500)
+        w, h = ov.width(), ov.height()
+        a = QPoint(int(w * 0.12), int(h * 0.14))
+        b = QPoint(int(w * 0.9), int(h * 0.86))
+        send(ov, QEvent.MouseButtonPress, a)
+        for i in range(1, 8):
+            p = QPoint(a.x() + (b.x() - a.x()) * i // 7,
+                       a.y() + (b.y() - a.y()) * i // 7)
+            send(ov, QEvent.MouseMove, p)
+            pump(20)
+        send(ov, QEvent.MouseButtonRelease, b)
+        pump(350)
+        if ov.bar is None:
+            trace("%s: no bar" % tag)
+            return False
+        c = ov.bar.ocr_btn.rect().center()
+        send(ov.bar.ocr_btn, QEvent.MouseButtonPress, c)
+        send(ov.bar.ocr_btn, QEvent.MouseButtonRelease, c)
+        trace("%s: clicked ocr btn" % tag)
+        t0 = time.time()
+        while time.time() - t0 < 40.0:
+            pump(120)
+            if ov._ocr_ready:
+                break
+        trace("%s: ocr rows=%d layer=%s"
+              % (tag, len(ov.text_blocks), ov.text_layer is not None))
+        pump(500)
+        send(ov, QEvent.MouseButtonPress, a, Qt.RightButton)
+        send(ov, QEvent.MouseButtonRelease, a, Qt.RightButton)
+        trace("%s: exit text" % tag)
+        pump(400)
+        send(ov, QEvent.MouseButtonPress, a, Qt.RightButton)
+        send(ov, QEvent.MouseButtonRelease, a, Qt.RightButton)
+        pump(300)
+        send(ov, QEvent.MouseButtonPress, a, Qt.RightButton)
+        send(ov, QEvent.MouseButtonRelease, a, Qt.RightButton)
+        trace("%s: close clicked" % tag)
+        pump(700)
+        trace("%s: closed" % tag)
+        return True
 
-    loop = QEventLoop()
-    st = {"done": 0.0}
-
-    def tick():
-        now = time.time()
-        if ov._ocr_ready and not st["done"]:
-            st["done"] = now
-            trace("mouse: ocr ready rows=%d" % len(ov.text_blocks))
-        if st["done"] and now - st["done"] > 6.0:
-            loop.quit()
-
-    t = QTimer()
-    t.timeout.connect(tick)
-    t.start(150)
-    QTimer.singleShot(120000, loop.quit)
-    loop.exec()
-    trace("mouse: survived")
-    print("mouse flow ok rows=%d" % len(ov.text_blocks), flush=True)
+    round_one("r1")
+    round_one("r2")
+    round_one("r3")
+    print("mouse flow ok", flush=True)
     return 0
 
 

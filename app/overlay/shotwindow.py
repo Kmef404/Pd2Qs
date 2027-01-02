@@ -136,6 +136,64 @@ def _contrast_ratio(a, b):
     return (hi + 0.05) / (lo + 0.05)
 
 
+_RECYCLED = {}
+_HOLDER = {"w": None}
+
+
+class _KeepAlive(QWidget):
+    def __init__(self):
+        super().__init__(None, Qt.Tool | Qt.FramelessWindowHint)
+        self.setAttribute(Qt.WA_DontShowOnScreen, True)
+        self.setAttribute(Qt.WA_TranslucentBackground, True)
+        self.resize(1, 1)
+        self.hide()
+
+
+def _keepalive():
+    w = _HOLDER.get("w")
+    try:
+        if w is None or not w.isVisible():
+            if w is None:
+                w = _KeepAlive()
+                _HOLDER["w"] = w
+    except RuntimeError:
+        w = _KeepAlive()
+        _HOLDER["w"] = w
+    return _HOLDER["w"]
+
+
+def _reuse(name, cls, parent):
+    w = _RECYCLED.pop(name, None)
+    if w is not None:
+        try:
+            w.hide()
+            w.disconnect()
+        except Exception:
+            pass
+        try:
+            w.setParent(parent)
+        except Exception:
+            w = None
+    if w is None:
+        w = cls(parent)
+    return w
+
+
+def _park(name, w):
+    if w is None:
+        return
+    try:
+        w.hide()
+        try:
+            w.set_text("")
+        except Exception:
+            pass
+        w.setParent(_keepalive())
+        _RECYCLED[name] = w
+    except Exception:
+        pass
+
+
 class _Swatch(QToolButton):
     def __init__(self, color, parent=None):
         super().__init__(parent)
@@ -1319,7 +1377,7 @@ class ShotOverlay(QWidget):
 
     def _ensure_text_layer(self):
         if self.text_layer is None:
-            self.text_layer = TextLayer(self)
+            self.text_layer = _reuse("text_layer", TextLayer, self)
             self.text_layer.selectionChanged.connect(self._on_text_sel)
             self.text_layer.copyRequested.connect(self._on_text_copy)
             self.text_layer.translateRequested.connect(
@@ -1353,7 +1411,7 @@ class ShotOverlay(QWidget):
                 self.sel_bar.hide()
             return
         if self.sel_bar is None:
-            self.sel_bar = SelBar(self)
+            self.sel_bar = _reuse("sel_bar", SelBar, self)
             self.sel_bar.copyClicked.connect(
                 lambda t: self.notify.emit("已复制 %d 个字符" % len(t or ""))
             )
@@ -1372,7 +1430,7 @@ class ShotOverlay(QWidget):
 
     def _open_lang_bar(self, payload, inplace=False):
         if self.lang_bar is None:
-            self.lang_bar = LangBar(self)
+            self.lang_bar = _reuse("lang_bar", LangBar, self)
             self.lang_bar.go.connect(self._run_translate)
             self.lang_bar.closed.connect(self._close_lang_bar)
         self._trans_payload = payload or ""
@@ -1444,7 +1502,7 @@ class ShotOverlay(QWidget):
 
     def _show_result(self, text):
         if self.result_box is None:
-            self.result_box = ResultBox(self)
+            self.result_box = _reuse("result_box", ResultBox, self)
             self.result_box.closeRequested.connect(lambda: self.result_box.hide())
         self.result_box.set_text(text, "译文")
         self._layout_result_box()
@@ -1912,7 +1970,7 @@ class ShotOverlay(QWidget):
 
     def _ensure_retype_panel(self):
         if self.retype_panel is None:
-            self.retype_panel = RetypePanel(self)
+            self.retype_panel = _reuse("retype_panel", RetypePanel, self)
             self.retype_panel.changed.connect(self._retype_preview)
             self.retype_panel.applyRequested.connect(self._retype_apply)
             self.retype_panel.closeRequested.connect(self._exit_retype_mode)
@@ -2964,22 +3022,16 @@ class ShotOverlay(QWidget):
             pass
         bar = getattr(self, "longbar", None)
         self.longbar = None
-        for w in (
-            self.bar,
-            self.editor,
-            bar,
-            self.text_panel,
-            self.text_layer,
-            self.sel_bar,
-            self.lang_bar,
-            self.result_box,
-            self.retype_panel,
-            self.note_edit,
-        ):
+        for name in ("text_layer", "sel_bar", "lang_bar", "result_box",
+                     "retype_panel"):
+            w = getattr(self, name, None)
+            setattr(self, name, None)
+            if w is not None:
+                _park(name, w)
+        for w in (self.bar, self.editor, bar, self.text_panel, self.note_edit):
             try:
                 if w:
                     w.hide()
-                    w.deleteLater()
             except Exception:
                 pass
         super().closeEvent(e)
