@@ -204,17 +204,19 @@ def _draw(p, name, color, s):
         return
     if name == "trans":
         _pen(p, color, 1.5 * f)
-        p.drawLine(QPointF(1.4 * f, 4.4 * f), QPointF(8.2 * f, 4.4 * f))
-        p.drawLine(QPointF(4.8 * f, 1.5 * f), QPointF(4.8 * f, 2.7 * f))
-        path = QPainterPath(QPointF(4.8 * f, 5.2 * f))
-        path.lineTo(1.2 * f, 11.4 * f)
+        p.drawLine(QPointF(4.0 * f, 1.2 * f), QPointF(4.0 * f, 2.4 * f))
+        p.drawLine(QPointF(0.4 * f, 4.1 * f), QPointF(7.7 * f, 4.1 * f))
+        path = QPainterPath(QPointF(4.0 * f, 4.7 * f))
+        path.lineTo(0.4 * f, 11.4 * f)
         p.drawPath(path)
-        path = QPainterPath(QPointF(4.8 * f, 4.9 * f))
-        path.lineTo(8.4 * f, 11.8 * f)
+        path = QPainterPath(QPointF(4.0 * f, 4.5 * f))
+        path.lineTo(8.4 * f, 10.9 * f)
         p.drawPath(path)
-        p.drawLine(QPointF(8.4 * f, 18.0 * f), QPointF(12.2 * f, 9.2 * f))
-        p.drawLine(QPointF(12.2 * f, 9.2 * f), QPointF(16.0 * f, 18.0 * f))
-        p.drawLine(QPointF(9.6 * f, 14.6 * f), QPointF(14.8 * f, 14.6 * f))
+        path = QPainterPath(QPointF(8.1 * f, 18.4 * f))
+        path.lineTo(10.3 * f, 9.1 * f)
+        path.lineTo(12.5 * f, 18.4 * f)
+        p.drawPath(path)
+        p.drawLine(QPointF(8.9 * f, 14.7 * f), QPointF(11.7 * f, 14.7 * f))
         return
     if name == "longshot":
         p.drawRect(QRectF(6.4 * f, 2.6 * f, 7.2 * f, 11.0 * f))

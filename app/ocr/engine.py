@@ -215,6 +215,23 @@ class OcrEngine:
         return out.convertToFormat(QImage.Format_RGB888)
 
     @classmethod
+    def _sharpen(cls, qimage):
+        im = qimage.convertToFormat(QImage.Format_Grayscale8)
+        bpl = im.bytesPerLine()
+        arr = np.frombuffer(bytes(im.constBits()), dtype=np.uint8)
+        arr = arr.reshape(im.height(), bpl)[:, : im.width()].astype(np.float32)
+        k = np.array([[1, 2, 1], [2, 4, 2], [1, 2, 1]], dtype=np.float32) / 16.0
+        pad = np.pad(arr, 1, mode="edge")
+        blur = np.zeros_like(arr)
+        hh, ww = arr.shape
+        for dy in range(3):
+            for dx in range(3):
+                blur += k[dy, dx] * pad[dy : dy + hh, dx : dx + ww]
+        sharp = np.ascontiguousarray(np.clip(arr * 1.9 - blur * 0.9, 0, 255).astype(np.uint8))
+        out = QImage(sharp.data, ww, hh, ww, QImage.Format_Grayscale8).copy()
+        return out.convertToFormat(QImage.Format_RGB888)
+
+    @classmethod
     def recognize_best(cls, qimage):
         w, h = qimage.width(), qimage.height()
         if w < 4 or h < 4:
@@ -229,7 +246,19 @@ class OcrEngine:
             except Exception:
                 pass
         try:
-            pools.append(cls.recognize_blocks_big(cls._enhance(qimage)))
+            enh = cls._enhance(qimage)
+            pools.append(cls.recognize_blocks_big(enh))
+            pools.append(cls.recognize_blocks_tiled(enh))
+        except Exception:
+            pass
+        try:
+            sharp = cls._sharpen(cls._enhance(qimage))
+            pools.append(cls.recognize_blocks_big(sharp, 2.5))
+        except Exception:
+            pass
+        try:
+            if min(w, h) <= 260:
+                pools.append(cls.recognize_blocks_big(qimage, 3.0))
         except Exception:
             pass
         cand = []
