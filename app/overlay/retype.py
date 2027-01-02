@@ -217,10 +217,10 @@ class RetypePanel(QFrame):
 
         r2 = QHBoxLayout()
         r2.setSpacing(6)
-        self.font_combo = _Combo(self)
-        for key, label in font_choices():
-            self.font_combo.addItem(label, key)
-        r2.addWidget(self.font_combo, 1)
+        self._font = "msyh"
+        self.font_label = QLabel("字体 自动匹配")
+        self.font_label.setObjectName("Hint")
+        r2.addWidget(self.font_label, 1)
         self.bold_chk = QCheckBox("粗")
         r2.addWidget(self.bold_chk)
         lay.addLayout(r2)
@@ -304,7 +304,6 @@ class RetypePanel(QFrame):
         self.bold_chk.toggled.connect(self._on_change)
         self.size_spin.valueChanged.connect(self._on_change)
         self.track_spin.valueChanged.connect(self._on_change)
-        self.font_combo.currentIndexChanged.connect(self._on_change)
         self.align_combo.currentIndexChanged.connect(self._on_change)
         self.shape_combo.currentIndexChanged.connect(self._on_shape)
         self.color_btn.clicked.connect(self._pick_color)
@@ -417,10 +416,7 @@ class RetypePanel(QFrame):
         else:
             self.text_edit.clear()
         key = style.get("font") or "msyh"
-        for i in range(self.font_combo.count()):
-            if self.font_combo.itemData(i) == key:
-                self.font_combo.setCurrentIndex(i)
-                break
+        self.set_font(key)
         self.size_spin.setValue(int(style.get("size_px") or 0))
         self.bold_chk.setChecked(bool(style.get("bold")))
         self.track_spin.setValue(float(style.get("tracking") or 0.0))
@@ -435,9 +431,18 @@ class RetypePanel(QFrame):
         self.pos_label.setText("0, 0")
         self._loading = False
 
+    def set_font(self, key):
+        self._font = key or "msyh"
+        label = ""
+        for k, lb in font_choices():
+            if k == self._font:
+                label = lb
+                break
+        self.font_label.setText("字体 %s（自动匹配）" % (label or self._font))
+
     def params(self):
         return {
-            "font": self.font_combo.currentData() or "msyh",
+            "font": self._font,
             "size_px": int(self.size_spin.value()),
             "color": self._color,
             "bold": self.bold_chk.isChecked(),

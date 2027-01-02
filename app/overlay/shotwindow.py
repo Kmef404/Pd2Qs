@@ -2065,7 +2065,7 @@ class ShotOverlay(QWidget):
             ]
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            brush = int(round(max(1, self.retype_brush * dpr * 0.5))) if lasso else 0
+            brush = 1 if lasso else 0
             patch, win = retype_engine.make_patch(
                 src,
                 pr,
@@ -2171,11 +2171,12 @@ class ShotOverlay(QWidget):
         stroke = QPainterPath(pts[0])
         for pt in pts[1:]:
             stroke.lineTo(pt)
+        w = max(2.2, self.retype_brush * 0.30)
         p.setBrush(Qt.NoBrush)
-        p.setPen(QPen(QColor(45, 108, 255, 95), self.retype_brush,
+        p.setPen(QPen(QColor(45, 108, 255, 46), w * 1.9,
                      Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.drawPath(stroke)
-        p.setPen(QPen(QColor(130, 180, 255, 210), max(1.0, self.retype_brush * 0.16),
+        p.setPen(QPen(QColor(58, 122, 255, 245), w,
                      Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
         p.drawPath(stroke)
         if len(pts) >= 4:
@@ -2183,8 +2184,8 @@ class ShotOverlay(QWidget):
             for pt in pts[1:]:
                 closed.lineTo(pt)
             closed.closeSubpath()
-            p.setBrush(QColor(45, 108, 255, 24))
-            p.setPen(QPen(QColor(255, 255, 255, 150), 1.1, Qt.DashLine))
+            p.setBrush(QColor(45, 108, 255, 16))
+            p.setPen(QPen(QColor(96, 152, 255, 170), 1.2, Qt.DashLine))
             p.drawPath(closed)
 
     def _exit_retype_mode(self):
