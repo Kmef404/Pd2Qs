@@ -1368,9 +1368,22 @@ class ShotOverlay(QWidget):
             self.notify.emit("翻译失败：%s" % e)
 
     def _translate_card_run(self, src, dst):
+        orig_sel = QRect(self.sel)
+        try:
+            self._translate_card_body(src, dst)
+        finally:
+            self.sel = orig_sel
+
+    def _translate_card_body(self, src, dst):
         from ..ocr.engine import OcrEngine
         from ..ocr.translate import translate
 
+        dpr = self.sel_dpr or 1.0
+        m = int(round(7 * dpr))
+        orig_sel = QRect(self.sel)
+        exp = QRect(self.sel).adjusted(-m, -m, m, m).intersected(self.vrect)
+        if exp.width() >= self.sel.width() + 2 and exp.height() >= self.sel.height() + 2:
+            self.sel = exp
         img = self.render()
         if img is None or img.isNull():
             self._close_lang_bar()
@@ -1396,6 +1409,10 @@ class ShotOverlay(QWidget):
             return
         rows = self._merge_line_rows(self._rows_from_blocks(blocks))
         src_img = self._retype_source()
+        try:
+            rows = self._refine_rows(src_img, rows)
+        except Exception:
+            pass
         if src_img is not None:
             try:
                 rows = rows + self._leftover_rows(src_img, rows, dst, src)
@@ -1407,7 +1424,7 @@ class ShotOverlay(QWidget):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         QApplication.processEvents()
         try:
-            for r, text in rows:
+            for r, text in self._group_paragraphs(rows):
                 t = (text or "").strip()
                 if not t:
                     continue
@@ -1441,6 +1458,40 @@ class ShotOverlay(QWidget):
         pos = self.sel.topLeft() + self.vrect.topLeft()
         self.translated.emit(card, pos)
         self.finish()
+
+    def _refine_rows(self, src_img, rows):
+        from ..ocr.engine import OcrEngine, qimage_to_rgb_array
+
+        if src_img is None:
+            return rows
+        arr = src_img if isinstance(src_img, np.ndarray) else qimage_to_rgb_array(src_img)
+        if arr is None:
+            return rows
+        sh, sw = arr.shape[:2]
+        out = []
+        for r, text in rows:
+            q = self._retype_to_phys(r)
+            m = 6
+            x0 = max(0, int(q[0]) - m)
+            y0 = max(0, int(q[1]) - m)
+            x1 = min(sw, int(q[2]) + m)
+            y1 = min(sh, int(q[3]) + m)
+            best = text
+            if x1 - x0 > 8 and y1 - y0 > 6:
+                crop = np.ascontiguousarray(arr[y0:y1, x0:x1])
+                ch, cw = crop.shape[:2]
+                buf = crop.tobytes()
+                img = QImage(buf, cw, ch, cw * 3, QImage.Format_RGB888).copy()
+                try:
+                    got = OcrEngine.recognize_blocks_big(img, 2.5)
+                except Exception:
+                    got = []
+                cand = "".join(str(b[1]) for b in got if str(b[1]).strip()).strip()
+                score = max([float(b[2] or 0) for b in got], default=0.0)
+                if cand and len(cand) > len((text or "").strip()) and score >= 0.55:
+                    best = cand
+            out.append((r, best))
+        return out
 
     def _merge_line_rows(self, rows):
         items = [(QRect(r), (t or "").strip()) for r, t in rows if (t or "").strip()]
@@ -1485,6 +1536,38 @@ class ShotOverlay(QWidget):
                 box = box.united(r)
             lines.append((box, text))
         return lines
+    def _group_paragraphs(self, rows):
+        items = [(QRect(r), (t or "").strip()) for r, t in rows if (t or "").strip()]
+        if not items:
+            return []
+        items.sort(key=lambda x: (x[0].top(), x[0].left()))
+        groups = []
+        for r, t in items:
+            if groups:
+                last = groups[-1][-1][0]
+                hh = max(6, min(last.height(), r.height()))
+                gap = r.top() - last.bottom()
+                limit = max(10, int(hh * 0.85))
+                head = groups[-1][-1][1].rstrip()
+                if len(head) >= 12 and head[-1:] not in "。！？!?.:：；;…）)":
+                    limit = max(10, int(hh * 1.65))
+                if gap > -int(hh * 0.35) and gap <= limit:
+                    groups[-1].append((r, t))
+                    continue
+            groups.append([(r, t)])
+        out = []
+        for grp in groups:
+            box = QRect(grp[0][0])
+            text = grp[0][1]
+            for r, t in grp[1:]:
+                if _is_latin(text[-1:]) and _is_latin(t[:1]):
+                    text = text + " " + t
+                else:
+                    text = text + t
+                box = box.united(r)
+            out.append((box, text))
+        return out
+
     def _translate_card_image(self, paras, styles):
         dpr = self.sel_dpr or 1.0
         size = 0.0

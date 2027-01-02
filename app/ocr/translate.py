@@ -1,4 +1,6 @@
+import os
 import re
+import zipfile
 from pathlib import Path
 
 LANGS = [
@@ -63,6 +65,9 @@ def model_roots():
     from ..config import CFG, project_root
 
     roots = []
+    env = os.environ.get("PD2Q_MODELS")
+    if env:
+        roots.append(Path(env))
     p = CFG.get("models_dir")
     if p:
         roots.append(Path(p))
@@ -88,16 +93,66 @@ def _opus_dir(key):
 
 
 def has_model(to="zh"):
-    n = _nllb_dir()
-    if n is not None:
+    if _nllb_dir() is not None:
         return True
-    if to in PAIR_ONLY:
-        return _opus_dir(OPUS_KEY.get(to, "en-zh")) is not None
+    if _pair_for("en", to) is not None:
+        return True
+    if _pair_for("zh", to) is not None:
+        return True
     return False
 
 
 def all_langs():
     return list(LANGS)
+
+
+def _ensure_pair(key):
+    for r in model_roots():
+        base = r / "_pair" / key
+        got = _find_pair_dir(base)
+        if got is not None:
+            return got
+    for r in model_roots():
+        pkg = r / ("translate-%s-1_9.argosmodel" % key.replace("-", "_"))
+        if not pkg.exists():
+            pkg = r / ("translate-%s-1_9.argosmodel" % key)
+        if not pkg.exists():
+            continue
+        base = r / "_pair" / key
+        try:
+            base.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(str(pkg)) as zf:
+                zf.extractall(str(base))
+        except Exception:
+            continue
+        got = _find_pair_dir(base)
+        if got is not None:
+            return got
+    return None
+
+
+def _find_pair_dir(base):
+    if not base.exists():
+        return None
+    if (base / "model" / "model.bin").exists() and (base / "sentencepiece.model").exists():
+        return base
+    for sub in base.iterdir():
+        if not sub.is_dir():
+            continue
+        if (sub / "model" / "model.bin").exists() and (sub / "sentencepiece.model").exists():
+            return sub
+    return None
+
+
+def _pair_for(src, to):
+    key = None
+    if src == "en" and to == "zh":
+        key = "en-zh"
+    elif src == "zh" and to == "en":
+        key = "zh-en"
+    if key is None:
+        return None
+    return _ensure_pair(key)
 
 
 def _engine(kind, d):
@@ -211,14 +266,12 @@ def translate(text, to="zh", src=None, **_):
     if not text:
         return ""
     nd = _nllb_dir()
-    od = None if nd else _opus_dir(OPUS_KEY.get(to) or "en-zh")
-    if nd is None and od is None:
-        raise TranslateError("找不到离线翻译模型，请把 models 文件夹放到软件同目录")
     src_lang = src or _detect(text) or "en"
     if src_lang == to or (src_lang == "zh" and to == "zht"):
         return text
-    if nd is None and to not in PAIR_ONLY:
-        raise TranslateError("当前模型只支持中文与英语互译")
+    pair = _pair_for(src_lang, to)
+    if pair is None and nd is None:
+        raise TranslateError("找不到离线翻译模型，请把 models 文件夹放到软件同目录")
     lines = []
     for raw in text.splitlines():
         line = raw.strip()
@@ -227,20 +280,45 @@ def translate(text, to="zh", src=None, **_):
             continue
         sents = _split(line)
         try:
-            if nd is not None:
+            if pair is not None:
+                sp, tr = _engine("pair-" + str(pair), pair)
+                seg = _run_opus(sp, tr, sents)
+            elif nd is not None:
                 s = NLLB_LANG.get(src_lang, "eng_Latn")
                 t = NLLB_LANG.get(to, "zho_Hans")
                 sp, tr = _engine("nllb", nd)
                 seg = _run_nllb(sp, tr, sents, s, t)
             else:
+                od = _opus_dir(OPUS_KEY.get(to) or "en-zh")
+                if od is None:
+                    raise TranslateError("当前模型不支持这个语言方向")
                 sp, tr = _engine("opus-" + OPUS_KEY.get(to, "en-zh"), od)
                 seg = _run_opus(sp, tr, sents)
         except TranslateError:
             raise
         except Exception as e:
             raise TranslateError("离线翻译失败：%s" % e)
-        lines.append("".join(seg) if to in ("zh", "zht") else " ".join(x for x in seg if x).strip())
+        out = "".join(seg) if to in ("zh", "zht") else " ".join(x for x in seg if x).strip()
+        lines.append(_tidy(out, to))
     return "\n".join(lines).strip()
+
+
+def _tidy(t, to):
+    t = (t or "").replace("\ufffd", "")
+    t = t.replace("\u2047", "").replace("\u2049", "")
+    t = re.sub(r"\s+", " ", t).strip()
+    if to in ("zh", "zht"):
+        t = re.sub(r" ?([,.;:!?])", r"\1", t)
+        t = t.replace(",", "，").replace(";", "；").replace(":", "：")
+        t = t.replace("!", "！").replace("?", "？")
+        t = re.sub(r"\.(?=\s|$)", "。", t)
+        t = re.sub(r"(?<=[\u4e00-\u9fff]) (?=[\u4e00-\u9fff])", "", t)
+        t = re.sub(r" ?([,.;:!?])", r"\1", t)
+        t = re.sub(r"([\u4e00-\u9fff]) (?=[0-9])", r"\1", t)
+        t = re.sub(r"([0-9]) (?=[\u4e00-\u9fff])", r"\1", t)
+        t = re.sub(r"([0-9]) (?=[0-9])", r"\1", t)
+        t = re.sub(r"\s*([，。；：！？])\s*", r"\1", t)
+    return t
 
 
 def translate_lines(lines, to="zh", src=None):

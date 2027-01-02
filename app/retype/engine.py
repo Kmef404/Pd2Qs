@@ -415,7 +415,11 @@ def analyze_region(rgb, rect):
     dev = diff[ink]
     thr = float(np.percentile(dev, 72))
     strong = ink & (diff >= thr)
-    col = np.median(sub[strong], axis=0)
+    core = _shrink_mask(ink, 1)
+    if int(core.sum()) >= 6:
+        col = np.median(sub[core], axis=0)
+    else:
+        col = np.median(sub[strong], axis=0)
     ih = max(1, iy1 - iy0)
     iw = max(1, ix1 - ix0)
     density = float(ink.sum()) / float(ih * iw)
@@ -758,6 +762,56 @@ def line_box(rgb, rect, grow=0.45):
     return (nx0, ny0, max(nx0 + 1, min(w, nx1)), max(ny0 + 1, min(h, ny1)))
 
 
+def _match_weight(out, base, orig, target, params):
+    col = np.array(parse_color(params.get("color") or "#000000"), dtype=np.float32)
+    h, w = out.shape[:2]
+    x0 = max(0, int(target[0]))
+    y0 = max(0, int(target[1]))
+    x1 = min(w, int(target[2]))
+    y1 = min(h, int(target[3]))
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return out
+    b = base[y0:y1, x0:x1].astype(np.float32)
+    o = orig[y0:y1, x0:x1].astype(np.float32)
+    n = out[y0:y1, x0:x1]
+    bg = np.median(b.reshape(-1, 3), axis=0)
+    denom = float(max(1.0, float(np.abs(col - bg).max())))
+    a_orig = float(np.clip(np.abs(o - bg).max(axis=2) / denom, 0.0, 1.0).mean())
+    dn = np.abs(n - b).max(axis=2)
+    a_new = float(np.clip(dn / denom, 0.0, 1.0).mean())
+    if a_new < 0.01 or a_orig < 0.01:
+        return out
+    gain = float(np.clip(a_orig / a_new, 0.84, 1.18))
+    if abs(gain - 1.0) < 0.03:
+        return out
+    sel = (dn > 1.0)[:, :, None]
+    out[y0:y1, x0:x1] = np.where(sel, b + (n - b) * gain, n)
+    return out
+
+
+def _match_grain(out, win, mask):
+    try:
+        a = win
+        b = np.zeros_like(a)
+        b[1:-1, 1:-1] = (
+            a[:-2, :-2] + a[:-2, 1:-1] + a[:-2, 2:]
+            + a[1:-1, :-2] + a[1:-1, 1:-1] + a[1:-1, 2:]
+            + a[2:, :-2] + a[2:, 1:-1] + a[2:, 2:]
+        ) / 9.0
+        resid = a[1:-1, 1:-1] - b[1:-1, 1:-1]
+        sel = ~mask[1:-1, 1:-1]
+        if sel.sum() < 60:
+            return out
+        sd = float(np.std(resid[sel]))
+        if sd < 1.4:
+            return out
+        sd = min(sd, 11.0)
+        noise = np.random.normal(0.0, sd * 0.85, out.shape).astype(np.float32)
+        return out + noise
+    except Exception:
+        return out
+
+
 def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_box=None, hard=False,
                grow=0, place=None, wrap_w=None):
     params = dict(params or {})
@@ -857,4 +911,13 @@ def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_bo
     if wrap_w:
         params["wrap_w"] = float(wrap_w)
     out = _draw_text(filled, target, text, params, (wx1 - wx0, wy1 - wy0))
+    if (text or "").strip():
+        try:
+            out = _match_weight(out, filled, win, target, params)
+        except Exception:
+            pass
+        try:
+            out = _match_grain(out, win, erase)
+        except Exception:
+            pass
     return np.clip(out, 0, 255).astype(np.uint8), (wx0, wy0, wx1, wy1)
