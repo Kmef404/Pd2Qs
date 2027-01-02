@@ -253,6 +253,21 @@ def item_bounds(it):
     )
 
 
+def offset_item(it, dx, dy):
+    out = dict(it)
+    out["pts"] = [QPointF(q.x() + dx, q.y() + dy) for q in (it.get("pts") or [])]
+    extra = dict(it.get("extra") or {})
+    rect = extra.get("rect")
+    if rect is not None:
+        extra["rect"] = QRectF(rect).translated(dx, dy)
+        out["extra"] = extra
+    boxes = extra.get("boxes")
+    if boxes:
+        extra["boxes"] = [QRectF(b).translated(dx, dy) for b in boxes]
+        out["extra"] = extra
+    return out
+
+
 def paint_items(painter, items, base=None, dpr=1.0):
     for it in items:
         try:

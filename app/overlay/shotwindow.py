@@ -35,7 +35,7 @@ from ..capture.stitch import append_frame, frame_feature
 from ..config import CFG
 from ..retype import engine as retype_engine
 from ..ui.toolbar import ShotBar
-from .items import item_bounds, new_item, paint_items, text_boxes_in_image
+from .items import item_bounds, new_item, offset_item, paint_items, text_boxes_in_image
 from .retype import RetypePanel
 from .textlayer import LangBar, ResultBox, SelBar, TextLayer, place_near
 
@@ -498,6 +498,9 @@ class ShotOverlay(QWidget):
             if self._delete_sel_item():
                 return
         if key == Qt.Key_Return or key == Qt.Key_Enter:
+            if getattr(self, "_enter_guard", False):
+                self._enter_guard = False
+                return
             if self.wm_edit is not None and self.wm_edit.isVisible():
                 self._commit_watermark()
                 return
@@ -614,7 +617,10 @@ class ShotOverlay(QWidget):
             if not self.sel.contains(pos):
                 return
             if self.tool == "move":
-                self._select_item_at(pos)
+                idx = self._select_item_at(pos)
+                if idx is not None:
+                    self._begin_item_move(idx, pos)
+                    return
                 return
             self._begin_draw(pos)
             return
@@ -623,7 +629,10 @@ class ShotOverlay(QWidget):
         if self._open_note_at(pos):
             return
         if self.tool == "move":
-            self._select_item_at(pos)
+            idx = self._select_item_at(pos)
+            if idx is not None and idx >= 0:
+                self._begin_item_move(idx, pos)
+                return
             if edge:
                 self.mode_drag = "resize"
                 self.edge = edge
@@ -691,6 +700,22 @@ class ShotOverlay(QWidget):
             self.update()
             return
 
+        if self.mode_drag == "itemmove":
+            idx = getattr(self, "_item_idx", None)
+            if idx is None or idx < 0 or idx >= len(self.items):
+                return
+            delta = pos - self.start_pt
+            if abs(delta.x()) < 1 and abs(delta.y()) < 1:
+                return
+            if getattr(self, "_item_undo_pending", False):
+                self._item_from = self.items[idx]
+                self._push_undo()
+                self._item_undo_pending = False
+            self.items[idx] = offset_item(
+                getattr(self, "_item_from", self.items[idx]), delta.x(), delta.y())
+            self.update()
+            return
+
         if self.mode_drag == "move":
             delta = pos - self.start_pt
             r = QRect(self._orig_sel).translated(delta)
@@ -732,6 +757,14 @@ class ShotOverlay(QWidget):
                 return
             self._finish_select()
             self.mode_drag = None
+            return
+        if self.mode_drag == "itemmove":
+            self.mode_drag = None
+            self._item_idx = None
+            self._item_from = None
+            if self.bar:
+                self._update_bar_state()
+            self.update()
             return
         if self.mode_drag in ("move", "resize"):
             self._snapshot_sel()
@@ -987,6 +1020,8 @@ class ShotOverlay(QWidget):
     def _ensure_bar(self):
         if self.bar is None:
             self.bar = ShotBar(self)
+            self.bar.set_color(self.color)
+            self.bar.set_width(getattr(self, "stroke", 3))
             self.bar.toolChanged.connect(self._on_tool)
             self.bar.actionRequested.connect(self._on_action)
             self.bar.colorChanged.connect(self._on_color)
@@ -1038,7 +1073,7 @@ class ShotOverlay(QWidget):
         if self.retype_on:
             self._exit_retype_mode()
         self.tool = tool
-        self.setCursor(Qt.CrossCursor if tool != "move" else Qt.CrossCursor)
+        self.setCursor(Qt.ArrowCursor if tool == "move" else Qt.CrossCursor)
         self.update()
 
     def _on_color(self, c):
@@ -1122,10 +1157,18 @@ class ShotOverlay(QWidget):
         ed.returnPressed.connect(self._commit_watermark)
         self.wm_edit = ed
 
+    def _guard_enter(self):
+        self._enter_guard = True
+        QTimer.singleShot(180, self._clear_enter_guard)
+
+    def _clear_enter_guard(self):
+        self._enter_guard = False
+
     def _commit_watermark(self):
         ed = self.wm_edit
         if ed is None:
             return
+        self._guard_enter()
         text = ed.text().strip()
         self._close_watermark_input()
         if text:
@@ -2551,6 +2594,15 @@ class ShotOverlay(QWidget):
                 return i
         return None
 
+    def _begin_item_move(self, idx, pos):
+        self.mode_drag = "itemmove"
+        self.start_pt = pos
+        self._item_idx = idx
+        self._item_from = self.items[idx]
+        self._item_undo_pending = True
+        self.setCursor(Qt.SizeAllCursor)
+        self.update()
+
     def _select_item_at(self, pos):
         idx = self._item_at(pos)
         if idx != self.sel_item:
@@ -2623,6 +2675,7 @@ class ShotOverlay(QWidget):
         bar = self.note_edit
         if bar is None or not isinstance(bar, NoteBar):
             return
+        self._guard_enter()
         note = bar.note().strip()
         changed = False
         if it is not None:
@@ -2713,6 +2766,7 @@ class ShotOverlay(QWidget):
         if getattr(ed, "commit", False):
             return
         ed.commit = True
+        self._guard_enter()
         text = ed.text()
         self.editor = None
         try:

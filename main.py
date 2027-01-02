@@ -549,11 +549,16 @@ class MainApp(QObject):
             self.clear_pins()
         elif key == "collage":
             self.open_collage(None)
+            QTimer.singleShot(0, self._ball_resume)
         elif key == "settings":
-            self.open_settings()
+            self.open_main()
+            QTimer.singleShot(0, self._ball_resume)
+        elif key in ("pin", "clear_pin", "stop"):
+            QTimer.singleShot(0, self._ball_resume)
 
     def _hide_window(self):
         if self.window is not None and self.window.isVisible():
+            self._win_back = True
             self.window.hide()
 
     def _apply_ball(self, on):
@@ -629,6 +634,9 @@ class MainApp(QObject):
         if self.recorder.is_running() or self.overlay is not None:
             return
         self._ball_hidden = False
+        if getattr(self, "_win_back", False):
+            self._win_back = False
+            QTimer.singleShot(0, self.show_window)
         if not CFG.get("ball_enabled", True) or self.ball is None:
             return
         try:
@@ -835,6 +843,10 @@ class MainApp(QObject):
         win.show()
         win.raise_()
         self.collage = win
+
+    def open_main(self):
+        self.show_window()
+        self.window.goto(0)
 
     def open_settings(self):
         self.show_window()

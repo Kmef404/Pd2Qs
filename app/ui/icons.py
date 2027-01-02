@@ -36,6 +36,19 @@ def _glyph(p, ch, color, x, y, h, bold=True):
 def _draw(p, name, color, s):
     f = s / 20.0
     _pen(p, color, 1.7 * f)
+    if name == "move":
+        path = QPainterPath(QPointF(4.2 * f, 2.6 * f))
+        path.lineTo(4.2 * f, 15.4 * f)
+        path.lineTo(7.3 * f, 12.2 * f)
+        path.lineTo(9.6 * f, 17.4 * f)
+        path.lineTo(11.7 * f, 16.4 * f)
+        path.lineTo(9.4 * f, 11.4 * f)
+        path.lineTo(13.6 * f, 11.1 * f)
+        path.closeSubpath()
+        p.setPen(QPen(QColor(color), 1.1 * f))
+        p.setBrush(QColor(color))
+        p.drawPath(path)
+        return
     if name == "rect":
         p.drawRect(QRectF(3.2 * f, 4.6 * f, 13.6 * f, 10.8 * f))
         return
@@ -223,8 +236,44 @@ def _draw(p, name, color, s):
         p.drawText(QRectF(2.4 * f, 2.0 * f, 15.2 * f, 15.2 * f), Qt.AlignCenter, "改")
         return
     if name == "trans":
-        _glyph(p, "文", color, 0.28 * s, 0.02 * s, 0.62 * s)
-        _glyph(p, "A", color, 0.46 * s, 0.50 * s, 0.36 * s)
+        f1 = QFont("Microsoft YaHei UI")
+        f1.setPixelSize(int(round(s * 1.42)))
+        f1.setBold(True)
+        big = QPainterPath()
+        big.addText(0, 0, f1, "文")
+        br = big.boundingRect()
+        if br.width() > 0 and br.height() > 0:
+            k1 = (0.62 * s) / br.height()
+            if br.width() * k1 > 0.68 * s:
+                k1 = (0.68 * s) / br.width()
+            w1 = br.width() * k1
+            h1 = br.height() * k1
+            p.save()
+            p.translate((s - w1) / 2.0 - 0.07 * s, 0.10 * s)
+            p.scale(k1, k1)
+            p.translate(-br.left(), -br.top())
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(color))
+            p.drawPath(big)
+            p.restore()
+            f2 = QFont("Microsoft YaHei UI")
+            f2.setPixelSize(int(round(s * 0.62 * 1.42)))
+            f2.setBold(True)
+            sm = QPainterPath()
+            sm.addText(0, 0, f2, "A")
+            br2 = sm.boundingRect()
+            if br2.width() > 0 and br2.height() > 0:
+                k2 = (0.37 * s) / br2.height()
+                w2 = br2.width() * k2
+                h2 = br2.height() * k2
+                p.save()
+                p.translate(s - 0.09 * s - w2, s - 0.07 * s - h2)
+                p.scale(k2, k2)
+                p.translate(-br2.left(), -br2.top())
+                p.setPen(Qt.NoPen)
+                p.setBrush(QColor(color))
+                p.drawPath(sm)
+                p.restore()
         return
     if name == "longshot":
         p.drawRect(QRectF(6.4 * f, 2.6 * f, 7.2 * f, 11.0 * f))
