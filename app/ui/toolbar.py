@@ -6,11 +6,13 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QSizePolicy,
     QToolButton,
     QWidget,
 )
 
 from .icons import make_icon
+from .colorpopup import ColorPopup
 
 STYLE = """
 QWidget#ShotBar {
@@ -57,7 +59,6 @@ TOOLS = [
     ("text", "文字", "text"),
     ("number", "序号", "number"),
     ("mosaic", "马赛克", "mosaic"),
-    ("automosaic", "自动马赛克", "automosaic"),
     ("highlight", "高亮", "highlight"),
     ("fill", "颜色填充", "fill"),
     ("picker", "取色器", "picker"),
@@ -115,6 +116,9 @@ class ShotBar(QWidget):
 
         self.size_label = QLabel("", self)
         self.size_label.setObjectName("Dim")
+        self.size_label.setAlignment(Qt.AlignCenter)
+        self.size_label.setMinimumWidth(96)
+        self.size_label.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
         lay.addWidget(self.size_label)
 
         lay.addWidget(self._sep())
@@ -181,12 +185,26 @@ class ShotBar(QWidget):
         return getattr(self, "_tool", "move")
 
     def _pick_color(self):
-        from PySide6.QtWidgets import QColorDialog
+        self._open_color(self.color_btn, self._color, self._apply_color)
 
-        c = QColorDialog.getColor(QColor(self._color), self, "选择颜色")
-        if c.isValid():
-            self.set_color(c.name().upper())
-            self.colorChanged.emit(self._color)
+    def _open_color(self, anchor, current, on_pick):
+        par = self.window()
+        pop = getattr(self, "_popup", None)
+        if pop is None or pop.parentWidget() is not par:
+            pop = ColorPopup(current, par)
+            self._popup = pop
+        else:
+            pop.hex.setText(current if current.startswith("#") else "#" + current)
+            try:
+                pop.picked.disconnect()
+            except Exception:
+                pass
+        pop.picked.connect(on_pick)
+        pop.show_at(anchor.mapTo(par, anchor.rect().topLeft()))
+
+    def _apply_color(self, hexcolor):
+        self.set_color(hexcolor)
+        self.colorChanged.emit(self._color)
 
     def set_color(self, hexcolor):
         self._color = hexcolor
@@ -231,6 +249,40 @@ class ShotBar(QWidget):
 
     def set_size_text(self, text):
         self.size_label.setText(text)
+
+    def set_scale(self, s):
+        s = max(0.7, min(1.0, float(s)))
+        if abs(s - getattr(self, "_scale", 0.0)) < 0.01:
+            return
+        self._scale = s
+        side = int(round(30 * s))
+        icon = int(round(20 * s))
+        self.group.blockSignals(True)
+        for btn in self._buttons.values():
+            btn.setFixedSize(QSize(side, side))
+            btn.setIconSize(QSize(icon, icon))
+        self.group.blockSignals(False)
+        for btn in (
+            self.undo_btn,
+            self.redo_btn,
+            self.width_btn,
+            self.save_btn,
+            self.copy_btn,
+            self.pin_btn,
+            self.ocr_btn,
+            self.retype_btn,
+            self.water_btn,
+            self.collage_btn,
+            self.close_btn,
+        ):
+            btn.setFixedSize(QSize(side, side))
+            btn.setIconSize(QSize(icon, icon))
+        self.color_btn.setFixedSize(QSize(int(round(24 * s)), int(round(24 * s))))
+        lay = self.layout()
+        if lay is not None:
+            lay.setSpacing(2 if s > 0.86 else 1)
+            lay.setContentsMargins(7 if s < 0.86 else 8, 5, 7 if s < 0.86 else 8, 5)
+        self.size_label.setMinimumWidth(int(round(96 * max(0.82, s))))
 
     def set_undo_state(self, can_undo, can_redo):
         self.undo_btn.setEnabled(can_undo)

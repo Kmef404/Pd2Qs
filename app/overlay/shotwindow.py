@@ -32,7 +32,7 @@ from ..capture.stitch import append_frame, frame_feature
 from ..config import CFG
 from ..retype import engine as retype_engine
 from ..ui.toolbar import ShotBar
-from .items import new_item, paint_items, text_boxes_in_image
+from .items import item_bounds, new_item, paint_items, text_boxes_in_image
 from .retype import RetypePanel
 from .textlayer import LangBar, ResultBox, SelBar, TextLayer, place_near
 
@@ -188,18 +188,33 @@ class NoteBar(QFrame):
         self.set_number_color(color, emit=True)
 
     def _more_note(self):
-        from PySide6.QtWidgets import QColorDialog
-
-        c = QColorDialog.getColor(QColor(self._note_color), self, "备注文字颜色")
-        if c.isValid():
-            self.set_note_color(c.name().upper(), emit=True)
+        self._open_color_for(self.note_more, self._note_color, self._note_pick)
 
     def _more_num(self):
-        from PySide6.QtWidgets import QColorDialog
+        self._open_color_for(self.num_more, self._num_color, self._num_pick)
 
-        c = QColorDialog.getColor(QColor(self._num_color), self, "序号颜色")
-        if c.isValid():
-            self.set_number_color(c.name().upper(), emit=True)
+    def _note_pick(self, color):
+        self.set_note_color(color, emit=True)
+
+    def _num_pick(self, color):
+        self.set_number_color(color, emit=True)
+
+    def _open_color_for(self, anchor, current, on_pick):
+        from ..ui.colorpopup import ColorPopup
+
+        par = self.window()
+        pop = getattr(self, "_popup", None)
+        if pop is None or pop.parentWidget() is not par:
+            pop = ColorPopup(current, par)
+            self._popup = pop
+        else:
+            pop.hex.setText(current if current.startswith("#") else "#" + current)
+            try:
+                pop.picked.disconnect()
+            except Exception:
+                pass
+        pop.picked.connect(on_pick)
+        pop.show_at(anchor.mapTo(par, anchor.rect().topLeft()))
 
     def set_note_color(self, color, emit=False):
         self._note_color = (color or "#FF3B30").upper()
@@ -289,6 +304,7 @@ class ShotOverlay(QWidget):
         self.note_item = None
         self._note_orig = None
         self._undo_snapshot = None
+        self.sel_item = None
         self.color = CFG.get("color") or "#FF3B30"
         self.stroke = int(CFG.get("line_width") or 3)
         self.font_size = int(CFG.get("font_size") or 18)
@@ -358,8 +374,17 @@ class ShotOverlay(QWidget):
             if self.text_layer is not None and self.text_layer.isVisible():
                 self._exit_text_mode()
                 return
+            if self.sel_item is not None:
+                self.sel_item = None
+                self.update()
+                return
             self.cancel()
             return
+        if key in (Qt.Key_Delete, Qt.Key_Backspace):
+            if self.note_edit is not None and self.note_edit.isVisible():
+                return
+            if self._delete_sel_item():
+                return
         if key == Qt.Key_Return or key == Qt.Key_Enter:
             if self.note_edit is not None and self.note_edit.isVisible():
                 self._commit_number_note()
@@ -449,6 +474,7 @@ class ShotOverlay(QWidget):
             if not self.sel.contains(pos):
                 return
             if self.tool == "move":
+                self._select_item_at(pos)
                 return
             self._begin_draw(pos)
             return
@@ -457,6 +483,7 @@ class ShotOverlay(QWidget):
         if self._open_note_at(pos):
             return
         if self.tool == "move":
+            self._select_item_at(pos)
             if edge:
                 self.mode_drag = "resize"
                 self.edge = edge
@@ -713,6 +740,7 @@ class ShotOverlay(QWidget):
     def _snapshot_sel(self, qimage=True):
         if self.sel.isNull() or self.sel.width() < 2:
             return
+        self.sel_item = None
         g = self.sel.translated(self.vrect.topLeft())
         best = None
         best_area = -1
@@ -841,12 +869,16 @@ class ShotOverlay(QWidget):
     def _update_bar_pos(self):
         if not self.bar or self.sel.isNull():
             return
+        avail = max(300, self.width() - 8)
+        for sc in (1.0, 0.92, 0.84, 0.76, 0.7):
+            self.bar.set_scale(sc)
+            self.bar.adjustSize()
+            if self.bar.sizeHint().width() <= avail:
+                break
         self.bar.adjustSize()
         hint = self.bar.sizeHint()
         bw = max(1, self.bar.width(), hint.width())
         bh = max(1, self.bar.height(), hint.height())
-        if bw > self.width() - 8:
-            bw = self.width() - 8
         if bh > self.height() - 8:
             bh = self.height() - 8
         self.bar.resize(int(bw), int(bh))
@@ -1946,10 +1978,44 @@ class ShotOverlay(QWidget):
         return None
 
     def _open_note_at(self, pos):
+        if self.tool != "number":
+            return False
         it = self._number_at(pos)
         if it is None:
             return False
         self._open_number_note(it)
+        return True
+
+    def _item_at(self, pos):
+        if self.sel.isNull():
+            return None
+        local = QPointF(pos - self.sel.topLeft())
+        for i in range(len(self.items) - 1, -1, -1):
+            try:
+                r = item_bounds(self.items[i]).adjusted(-2, -2, 2, 2)
+            except Exception:
+                continue
+            if r.contains(local):
+                return i
+        return None
+
+    def _select_item_at(self, pos):
+        idx = self._item_at(pos)
+        if idx != self.sel_item:
+            self.sel_item = idx
+            self.update()
+        return idx
+
+    def _delete_sel_item(self):
+        idx = self.sel_item
+        if idx is None or idx < 0 or idx >= len(self.items):
+            return False
+        if self.note_item is not None:
+            self._close_number_note()
+        self._push_undo()
+        self.items.pop(idx)
+        self.sel_item = None
+        self.update()
         return True
 
     def _open_number_note(self, it):
@@ -2052,6 +2118,7 @@ class ShotOverlay(QWidget):
         self.redo.append(list(self.items))
         self.items = self.undo.pop()
         self.retype_src = None
+        self.sel_item = None
         if self.bar:
             self._update_bar_state()
         self.update()
@@ -2063,6 +2130,7 @@ class ShotOverlay(QWidget):
         self.undo.append(list(self.items))
         self.items = self.redo.pop()
         self.retype_src = None
+        self.sel_item = None
         if self.bar:
             self._update_bar_state()
         self.update()
@@ -2161,6 +2229,15 @@ class ShotOverlay(QWidget):
             paint_items(p, self.items, self.base_img, self.sel_dpr)
             if self.draw_item is not None:
                 paint_items(p, [self.draw_item], self.base_img, self.sel_dpr)
+            if self.sel_item is not None and 0 <= self.sel_item < len(self.items):
+                try:
+                    rb = item_bounds(self.items[self.sel_item]).adjusted(-3, -3, 3, 3)
+                    pen = QPen(QColor(255, 170, 0), 1.4, Qt.DashLine)
+                    p.setPen(pen)
+                    p.setBrush(Qt.NoBrush)
+                    p.drawRect(rb)
+                except Exception:
+                    pass
             p.restore()
 
             p.setPen(QPen(QColor(255, 255, 255, 235), 1))
