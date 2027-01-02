@@ -159,32 +159,34 @@ def leaf_of(it):
     return st if isinstance(st, dict) else None
 
 
+def leaf_points(st):
+    c = st.get("c")
+    out = []
+    if c is None:
+        return out
+    for s in st.get("samples") or []:
+        try:
+            a = float(s[1])
+            r = float(s[2])
+        except Exception:
+            continue
+        out.append(QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a)))
+    return out
+
+
 def leaf_path(it):
     st = leaf_of(it)
     if not st:
         return None
     c = st.get("c")
-    r = float(st.get("r") or 0.0)
-    spans = st.get("spans") or []
-    if c is None or r < 0.8 or not spans:
+    pts = leaf_points(st)
+    if c is None or len(pts) < 2:
         return None
-    path = QPainterPath()
+    path = QPainterPath(c)
     path.setFillRule(Qt.WindingFill)
-    for span in spans:
-        try:
-            a0 = float(span[0])
-            a1 = float(span[1])
-        except Exception:
-            continue
-        if abs(a1 - a0) < 0.004:
-            continue
-        n = max(3, int(abs(a1 - a0) * 40))
-        wedge = QPainterPath(c)
-        for i in range(1, n + 1):
-            a = a0 + (a1 - a0) * i / float(n)
-            wedge.lineTo(QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a)))
-        wedge.closeSubpath()
-        path.addPath(wedge)
+    for q in pts:
+        path.lineTo(q)
+    path.closeSubpath()
     return None if path.isEmpty() else path
 
 
@@ -197,18 +199,44 @@ def circle_poly(c, r, n=28):
     return out
 
 
-def add_cut(it, poly, cap=600):
+def _poly_path(poly):
+    if isinstance(poly, QPainterPath):
+        return poly
     if not poly or len(poly) < 3:
+        return None
+    pp = QPainterPath(poly[0])
+    for q in poly[1:]:
+        pp.lineTo(q)
+    pp.closeSubpath()
+    return pp
+
+
+def add_cut(it, poly, cap=140):
+    path = _poly_path(poly)
+    if path is None:
         return it
     out = dict(it)
     extra = dict(it.get("extra") or {})
     cuts = list(extra.get("cuts") or [])
-    cuts.append([QPointF(q) for q in poly])
+    if isinstance(poly, QPainterPath):
+        cuts.append(poly)
+    else:
+        cuts.append([QPointF(q) for q in poly])
     if len(cuts) > cap:
-        cuts = cuts[-cap:]
+        merged = QPainterPath()
+        merged.setFillRule(Qt.WindingFill)
+        for c in cuts:
+            pp = _poly_path(c)
+            if pp is not None:
+                merged.addPath(pp)
+        cuts = [merged]
     extra["cuts"] = cuts
     out["extra"] = extra
     return out
+
+
+def add_cut_poly(it, points, cap=140):
+    return add_cut(it, points, cap)
 
 
 def cut_path(it):
@@ -216,15 +244,12 @@ def cut_path(it):
     if not cuts:
         return None
     path = QPainterPath()
-    path.setFillRule(Qt.OddEvenFill)
+    path.setFillRule(Qt.WindingFill)
     ok = False
     for poly in cuts:
-        if not poly or len(poly) < 3:
+        pp = _poly_path(poly)
+        if pp is None:
             continue
-        pp = QPainterPath(poly[0])
-        for q in poly[1:]:
-            pp.lineTo(q)
-        pp.closeSubpath()
         path.addPath(pp)
         ok = True
     return path if ok else None
@@ -274,14 +299,13 @@ def item_bounds(it):
             r = r.united(QRectF(b))
         return r
     if k == "leaf":
-        st = leaf_of(it) or {}
-        c = st.get("c")
-        r = float(st.get("r") or 0.0)
-        if c is not None and r > 0:
-            return QRectF(c.x() - r, c.y() - r, r * 2, r * 2)
         path = leaf_path(it)
         if path is not None:
             return path.boundingRect().adjusted(-2, -2, 2, 2)
+        st = leaf_of(it) or {}
+        c = st.get("c")
+        if c is not None:
+            return QRectF(c.x() - 6, c.y() - 6, 12, 12)
     if not pts:
         return QRectF()
     xs = [p.x() for p in pts]
@@ -314,9 +338,15 @@ def offset_item(it, dx, dy):
         out["extra"] = extra
     cuts = extra.get("cuts")
     if cuts:
-        extra["cuts"] = [
-            [QPointF(q.x() + dx, q.y() + dy) for q in poly] for poly in cuts
-        ]
+        nc = []
+        for poly in cuts:
+            if isinstance(poly, QPainterPath):
+                pth = QPainterPath(poly)
+                pth.translate(dx, dy)
+                nc.append(pth)
+            else:
+                nc.append([QPointF(q.x() + dx, q.y() + dy) for q in poly])
+        extra["cuts"] = nc
         out["extra"] = extra
     return out
 
@@ -358,15 +388,35 @@ def scale_item(it, k, anchor=None):
         c = st.get("c")
         if c is not None:
             st2["c"] = QPointF(ax + (c.x() - ax) * k, ay + (c.y() - ay) * k)
-        st2["r"] = max(1.0, float(st.get("r") or 0.0) * k)
+        samples = []
+        for s in st.get("samples") or []:
+            try:
+                samples.append([float(s[0]), float(s[1]), float(s[2]) * k])
+            except Exception:
+                continue
+        st2["samples"] = samples
+        cur = st.get("cursor")
+        if isinstance(cur, (list, tuple)) and len(cur) >= 2:
+            st2["cursor"] = [float(cur[0]), float(cur[1]) * k]
         extra["leaf"] = st2
         out["extra"] = extra
     cuts = extra.get("cuts")
     if cuts:
-        extra["cuts"] = [
-            [QPointF(ax + (q.x() - ax) * k, ay + (q.y() - ay) * k) for q in poly]
-            for poly in cuts
-        ]
+        nc = []
+        for poly in cuts:
+            if isinstance(poly, QPainterPath):
+                pth = QPainterPath()
+                pth.setFillRule(poly.fillRule())
+                for i in range(poly.elementCount()):
+                    e = poly.elementAt(i)
+                    if i == 0 or e.type == 0:
+                        pth.moveTo(ax + (e.x - ax) * k, ay + (e.y - ay) * k)
+                    else:
+                        pth.lineTo(ax + (e.x - ax) * k, ay + (e.y - ay) * k)
+                nc.append(pth)
+            else:
+                nc.append([QPointF(ax + (q.x() - ax) * k, ay + (q.y() - ay) * k) for q in poly])
+        extra["cuts"] = nc
         out["extra"] = extra
     if it.get("kind") in ("text", "number", "watermark"):
         out["size"] = max(8, float(it.get("size", 18)) * k)

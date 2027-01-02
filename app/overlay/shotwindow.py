@@ -2580,9 +2580,9 @@ class ShotOverlay(QWidget):
         if tool == "leaf":
             it["pts"] = [QPointF(local)]
             extra = dict(it.get("extra") or {})
-            extra["leaf"] = {"c": QPointF(local), "r": 0.0, "spans": [], "cursor": 0.0}
+            extra["leaf"] = {"c": QPointF(local), "samples": [], "cursor": None}
             it["extra"] = extra
-            self._leaf = {"lock": False, "r": 0.0, "base": 0.0, "last": 0.0, "acc": 0.0}
+            self._leaf = {"last_a": 0.0, "p": 0.0, "dir": 0}
             self._push_undo()
             self._leaf_pre = True
         else:
@@ -2614,46 +2614,69 @@ class ShotOverlay(QWidget):
         if st is None or lf is None:
             return
         c = st["c"]
-        r = math.hypot(local.x() - c.x(), local.y() - c.y())
-        ang = math.atan2(local.y() - c.y(), local.x() - c.x())
-        if not lf["lock"]:
-            if r < 12.0:
+        dx = local.x() - c.x()
+        dy = local.y() - c.y()
+        r = math.hypot(dx, dy)
+        ang = math.atan2(dy, dx)
+        samples = st.setdefault("samples", [])
+        if not samples:
+            if r < 8.0:
                 return
-            lf["lock"] = True
-            lf["r"] = r
-            lf["base"] = ang
-            lf["last"] = ang
-            lf["acc"] = 0.0
-            st["r"] = r
-            st["cursor"] = ang
-            st["spans"] = []
+            samples.append([0.0, ang, r])
+            lf["last_a"] = ang
+            lf["p"] = 0.0
+            lf["dir"] = 0
+            st["cursor"] = [ang, r]
             return
-        prev = lf["last"]
-        delta = ang - prev
+        delta = ang - lf["last_a"]
         while delta > math.pi:
             delta -= 2 * math.pi
         while delta < -math.pi:
             delta += 2 * math.pi
-        lf["last"] = ang
-        lf["acc"] = max(-2 * math.pi, min(2 * math.pi, lf["acc"] + delta))
-        st["r"] = lf["r"]
-        st["base"] = lf["base"]
-        st["cursor"] = lf["base"] + lf["acc"]
-        spans = []
-        if abs(lf["acc"]) > 0.004:
-            spans.append((lf["base"], lf["base"] + lf["acc"]))
-        st["spans"] = spans
-        if delta < -0.02 and abs(lf["acc"]) > 0.004:
-            self._leaf_cut_others(c, lf["r"], prev, delta)
+        lf["last_a"] = ang
+        if abs(delta) < 0.0012:
+            samples[-1][2] = r
+            st["cursor"] = [ang, r]
+            return
+        sgn = 1.0 if delta > 0 else -1.0
+        if lf["dir"] == 0:
+            lf["dir"] = sgn
+        lf["p"] += delta
+        lim = 2 * math.pi
+        if lf["p"] * lf["dir"] < 0:
+            lf["p"] = 0.0
+        elif abs(lf["p"]) > lim:
+            lf["p"] = lim * lf["dir"]
+        popped = []
+        while len(samples) > 1 and (samples[-1][0] - lf["p"]) * lf["dir"] > 0:
+            popped.append(samples.pop())
+        if popped:
+            self._leaf_cut_others(c, popped)
+        prev_s = samples[-1]
+        gap = lf["p"] - prev_s[0]
+        if abs(gap) > 0.05:
+            n = int(min(24, max(1, abs(gap) / 0.05)))
+            for k in range(1, n):
+                t = k / float(n)
+                samples.append([prev_s[0] + gap * t, ang, prev_s[2] + (r - prev_s[2]) * t])
+        samples.append([lf["p"], ang, r])
+        if len(samples) > 1200:
+            st["samples"] = [samples[0]] + samples[-1198:]
+        st["cursor"] = [ang, r]
 
-    def _leaf_cut_others(self, c, r, prev, delta):
-        if r < 6.0:
+    def _leaf_cut_others(self, c, popped):
+        if not popped:
             return
         poly = [QPointF(c)]
-        n = max(3, int(abs(delta) * 18))
-        for i in range(n + 1):
-            a = prev + delta * i / float(n)
-            poly.append(QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a)))
+        for s in popped:
+            try:
+                a = float(s[1])
+                rr = float(s[2])
+            except Exception:
+                continue
+            poly.append(QPointF(c.x() + rr * math.cos(a), c.y() + rr * math.sin(a)))
+        if len(poly) < 3:
+            return
         xs = [q.x() for q in poly]
         ys = [q.y() for q in poly]
         box = QRectF(min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys))
@@ -2716,11 +2739,12 @@ class ShotOverlay(QWidget):
 
     def _leaf_end(self, it, local):
         st = leaf_of(it) or {}
-        r = float(st.get("r") or 0.0)
-        if r < 10.0 or not st.get("spans"):
+        samples = st.get("samples") or []
+        rmax = max([float(s[2]) for s in samples] or [0.0])
+        if len(samples) < 2 or rmax < 8.0:
             return
         c = st["c"]
-        it["pts"] = [QPointF(c), QPointF(c.x() + r, c.y())]
+        it["pts"] = [QPointF(c), QPointF(c.x() + rmax, c.y())]
         if not getattr(self, "_leaf_pre", False):
             self._push_undo()
         self._leaf_pre = False
@@ -3148,20 +3172,29 @@ class ShotOverlay(QWidget):
     def _paint_leaf_guide(self, p):
         st = leaf_of(self.draw_item) or {}
         c = st.get("c")
-        r = float(st.get("r") or 0.0)
-        if c is None:
+        cur = st.get("cursor")
+        if c is None or not cur:
+            if c is not None:
+                p.setPen(QPen(QColor(255, 255, 255, 200), 1.2))
+                p.drawLine(QPointF(c.x() - 7, c.y()), QPointF(c.x() + 7, c.y()))
+                p.drawLine(QPointF(c.x(), c.y() - 7), QPointF(c.x(), c.y() + 7))
             return
+        r = float(cur[1])
+        a = float(cur[0])
         pen = QPen(QColor(255, 255, 255, 220), 1.1, Qt.DashLine)
         pen.setDashPattern([5, 4])
         p.setPen(pen)
         p.setBrush(Qt.NoBrush)
         if r > 1.0:
             p.drawEllipse(QRectF(c.x() - r, c.y() - r, r * 2, r * 2))
-            a = float(st.get("cursor") or 0.0)
             p.drawLine(c, QPointF(c.x() + r * math.cos(a), c.y() + r * math.sin(a)))
-            b = st.get("base")
-            if b is not None:
-                p.drawLine(c, QPointF(c.x() + r * math.cos(b), c.y() + r * math.sin(b)))
+            p.setPen(QPen(QColor(255, 255, 255, 150), 1.0))
+            for s in (st.get("samples") or [])[:1]:
+                try:
+                    p.drawLine(c, QPointF(c.x() + float(s[2]) * math.cos(float(s[1])),
+                                          c.y() + float(s[2]) * math.sin(float(s[1]))))
+                except Exception:
+                    pass
         p.setPen(QPen(QColor(255, 255, 255, 200), 1.2))
         p.drawLine(QPointF(c.x() - 7, c.y()), QPointF(c.x() + 7, c.y()))
         p.drawLine(QPointF(c.x(), c.y() - 7), QPointF(c.x(), c.y() + 7))
