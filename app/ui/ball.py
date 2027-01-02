@@ -58,12 +58,12 @@ SPIN = 210.0
 
 MENU_ITEMS = [
     ("settings", "gear", "设置", "#8b5cf6", "#5b2fd6"),
-    ("record_region", "camera", "录屏框选", "#ff5f7e", "#d92752"),
+    ("record_region", "moviecam", "录屏框选", "#ff5f7e", "#d92752"),
     ("collage", "blocks", "拼图", "#ffa62b", "#e07b00"),
     ("gif", "gif", "GIF 框选", "#22c7b8", "#0a8f84"),
     ("translate", "trans", "翻译", "#3aa8ff", "#1267d8"),
-    ("shot", "rect", "截图", "#4cd964", "#199a3c"),
-    ("longshot", "longshot", "截长图", "#d946ef", "#a21caf"),
+    ("shot", "camera", "截图", "#4cd964", "#199a3c"),
+    ("longshot", "vdouble", "截长图", "#d946ef", "#a21caf"),
 ]
 
 
@@ -178,6 +178,10 @@ class RadialMenu(QWidget):
         self.timer = QTimer(self)
         self.timer.setInterval(15)
         self.timer.timeout.connect(self._tick)
+        self.watch = QTimer(self)
+        self.watch.setInterval(28)
+        self.watch.timeout.connect(self._check_clickaway)
+        self._prev_down = False
         self.started = 0.0
         self.opening = True
         self.dur = 0.5
@@ -204,6 +208,19 @@ class RadialMenu(QWidget):
         self.started = time.monotonic()
         self.t = 0.0
         self.timer.start()
+        self._prev_down = True
+        self.watch.start()
+
+    def _check_clickaway(self):
+        if self.closing:
+            if not _left_down():
+                self.watch.stop()
+            return
+        down = _left_down()
+        if down and not self._prev_down:
+            if not self.geometry().contains(QCursor.pos()):
+                self.retract()
+        self._prev_down = down
 
     def retract(self):
         if self.closing:
@@ -282,6 +299,8 @@ class RadialMenu(QWidget):
         super().changeEvent(e)
 
     def closeEvent(self, e):
+        self.watch.stop()
+        self.timer.stop()
         self.gone.emit()
         super().closeEvent(e)
 

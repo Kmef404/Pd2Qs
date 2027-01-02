@@ -390,6 +390,38 @@ def _draw(p, name, color, s):
         p.setPen(Qt.NoPen)
         p.drawEllipse(QPointF(14.6 * f, 8.5 * f), 0.85 * f, 0.85 * f)
         return
+    if name == "vdouble":
+        pen = QPen(QColor(color))
+        pen.setWidthF(2.6 * f)
+        pen.setCapStyle(Qt.FlatCap)
+        p.setPen(pen)
+        p.setBrush(Qt.NoBrush)
+        p.drawLine(QPointF(10 * f, 6.6 * f), QPointF(10 * f, 13.4 * f))
+        p.setBrush(QColor(color))
+        p.setPen(Qt.NoPen)
+        top = QPainterPath(QPointF(10 * f, 2.4 * f))
+        top.lineTo(QPointF(13.4 * f, 7.4 * f))
+        top.lineTo(QPointF(6.6 * f, 7.4 * f))
+        top.closeSubpath()
+        p.drawPath(top)
+        bot = QPainterPath(QPointF(10 * f, 17.6 * f))
+        bot.lineTo(QPointF(13.4 * f, 12.6 * f))
+        bot.lineTo(QPointF(6.6 * f, 12.6 * f))
+        bot.closeSubpath()
+        p.drawPath(bot)
+        return
+    if name == "moviecam":
+        p.setBrush(Qt.NoBrush)
+        _pen(p, color, 1.6 * f)
+        p.drawRoundedRect(QRectF(2.4 * f, 7.6 * f, 9.2 * f, 9.6 * f), 2.4 * f, 2.4 * f)
+        p.drawEllipse(QRectF(3.0 * f, 2.0 * f, 5.8 * f, 5.8 * f))
+        p.drawEllipse(QRectF(8.6 * f, 3.4 * f, 4.0 * f, 4.0 * f))
+        tri = QPainterPath(QPointF(11.9 * f, 12.4 * f))
+        tri.lineTo(QPointF(18.2 * f, 7.4 * f))
+        tri.lineTo(QPointF(18.2 * f, 17.4 * f))
+        tri.closeSubpath()
+        p.drawPath(tri)
+        return
     if name == "blocks":
         p.setBrush(Qt.NoBrush)
         _pen(p, color, 1.6 * f)
