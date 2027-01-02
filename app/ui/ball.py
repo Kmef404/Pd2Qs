@@ -38,7 +38,12 @@ from PySide6.QtGui import (
     QPen,
     QRadialGradient,
 )
-from PySide6.QtWidgets import QGraphicsOpacityEffect, QToolButton, QWidget
+from PySide6.QtWidgets import (
+    QGraphicsOpacityEffect,
+    QMenu,
+    QToolButton,
+    QWidget,
+)
 
 from ..config import CFG
 from .icons import make_icon
@@ -589,6 +594,9 @@ class FloatingBall(QWidget):
         self.out_timer.start()
 
     def mousePressEvent(self, e):
+        if e.button() == Qt.RightButton:
+            self._ball_menu(e.globalPosition().toPoint())
+            return
         if e.button() != Qt.LeftButton:
             return
         self.dragging = True
@@ -606,6 +614,31 @@ class FloatingBall(QWidget):
         self._press_off = self._press_gp - self.frameGeometry().topLeft()
         self.dragwatch.start()
         self.update()
+
+    def _ball_menu(self, gp):
+        self._close_menu()
+        m = QMenu(self)
+        m.setStyleSheet(
+            "QMenu{background:#232329;color:#e9e9f0;border:1px solid rgba(255,255,255,40);"
+            "border-radius:8px;padding:5px;font-family:'Microsoft YaHei UI';font-size:12px;}"
+            "QMenu::item{padding:6px 22px 6px 16px;border-radius:5px;}"
+            "QMenu::item:selected{background:#2d6cff;color:#ffffff;}"
+            "QMenu::separator{height:1px;background:rgba(255,255,255,35);margin:4px 8px;}"
+        )
+        a_main = m.addAction("打开主界面")
+        a_close = m.addAction("关闭悬浮球")
+        m.addSeparator()
+        a_quit = m.addAction("退出")
+        act = m.exec(gp)
+        if act is None:
+            return
+        name = act.text()
+        if name == a_main.text():
+            self.action.emit("open_main")
+        elif name == a_close.text():
+            self.action.emit("close_ball")
+        elif name == a_quit.text():
+            self.action.emit("quit")
 
     def _pop_free(self):
         r = self._ball_screen_rect()

@@ -553,6 +553,19 @@ class MainApp(QObject):
         elif key == "settings":
             self.open_main()
             QTimer.singleShot(0, self._ball_resume)
+        elif key == "open_main":
+            self.open_main()
+            QTimer.singleShot(0, self._ball_resume)
+        elif key == "close_ball":
+            CFG["ball_enabled"] = False
+            try:
+                CFG.save()
+            except Exception:
+                pass
+            self._apply_ball(False)
+            self.status("悬浮球已关闭，可在设置里重新打开", 4000)
+        elif key == "quit":
+            QTimer.singleShot(0, self.quit)
         elif key in ("pin", "clear_pin", "stop"):
             QTimer.singleShot(0, self._ball_resume)
 

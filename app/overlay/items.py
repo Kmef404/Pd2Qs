@@ -154,49 +154,32 @@ def _resample(pts, step=2.0):
     return out
 
 
-def _leaf_path(pts, w):
-    if len(pts) < 2:
+def _leaf_fan(pts):
+    if len(pts) < 3:
         return None
-    seq = _resample(pts, max(1.5, float(w) * 0.6))
-    if len(seq) < 2:
+    p0 = pts[0]
+    base = pts[1]
+    cur = pts[2]
+    r1 = math.hypot(base.x() - p0.x(), base.y() - p0.y())
+    r2 = math.hypot(cur.x() - p0.x(), cur.y() - p0.y())
+    if r1 < 1.0 or r2 < 1.0:
         return None
-    for _ in range(3):
-        sm = [seq[0]]
-        for i in range(1, len(seq) - 1):
-            sm.append(
-                QPointF(
-                    (seq[i - 1].x() + seq[i].x() * 2 + seq[i + 1].x()) / 4.0,
-                    (seq[i - 1].y() + seq[i].y() * 2 + seq[i + 1].y()) / 4.0,
-                )
-            )
-        sm.append(seq[-1])
-        seq = sm
-    n = len(seq)
-    thick = max(5.0, float(w) * 3.4)
-    left = []
-    right = []
-    for i, p in enumerate(seq):
-        t = i / float(max(1, n - 1))
-        hw = thick * (math.sin(math.pi * t) ** 0.55)
-        if i == 0:
-            dx = seq[1].x() - p.x()
-            dy = seq[1].y() - p.y()
-        elif i == n - 1:
-            dx = p.x() - seq[i - 1].x()
-            dy = p.y() - seq[i - 1].y()
-        else:
-            dx = seq[i + 1].x() - seq[i - 1].x()
-            dy = seq[i + 1].y() - seq[i - 1].y()
-        ln = math.hypot(dx, dy) or 1.0
-        nx = -dy / ln
-        ny = dx / ln
-        left.append(QPointF(p.x() + nx * hw, p.y() + ny * hw))
-        right.append(QPointF(p.x() - nx * hw, p.y() - ny * hw))
-    path = QPainterPath(left[0])
-    for q in left[1:]:
-        path.lineTo(q)
-    for q in reversed(right):
-        path.lineTo(q)
+    a1 = math.atan2(base.y() - p0.y(), base.x() - p0.x())
+    a2 = math.atan2(cur.y() - p0.y(), cur.x() - p0.x())
+    span = a2 - a1
+    while span > math.pi:
+        span -= 2 * math.pi
+    while span < -math.pi:
+        span += 2 * math.pi
+    if abs(span) < 0.004:
+        return None
+    n = max(8, int(abs(span) * 40))
+    path = QPainterPath(p0)
+    for i in range(1, n + 1):
+        t = i / float(n)
+        a = a1 + span * t
+        r = r1 + (r2 - r1) * t
+        path.lineTo(QPointF(p0.x() + r * math.cos(a), p0.y() + r * math.sin(a)))
     path.closeSubpath()
     return path
 
@@ -244,6 +227,10 @@ def item_bounds(it):
         for b in extra.get("boxes", []):
             r = r.united(QRectF(b))
         return r
+    if k == "leaf":
+        path = _leaf_fan(pts)
+        if path is not None:
+            return path.boundingRect().adjusted(-2, -2, 2, 2)
     if not pts:
         return QRectF()
     xs = [p.x() for p in pts]
@@ -383,9 +370,7 @@ def _paint_one(p, it, base, dpr):
         return
 
     if k == "leaf":
-        if len(pts) < 2:
-            return
-        path = _leaf_path(pts, it["w"])
+        path = _leaf_fan(pts)
         if path is None:
             return
         p.setPen(Qt.NoPen)

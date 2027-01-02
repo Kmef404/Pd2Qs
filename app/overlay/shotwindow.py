@@ -1,3 +1,4 @@
+import math
 import os
 
 import numpy as np
@@ -2541,7 +2542,10 @@ class ShotOverlay(QWidget):
                     self._toast("已取色 %s，已设为当前颜色" % hexc, pos)
                     return
         it = new_item(tool, self.color, self.stroke)
-        it["pts"] = [QPointF(local), QPointF(local)]
+        if tool == "leaf":
+            it["pts"] = [QPointF(local), QPointF(local), QPointF(local)]
+        else:
+            it["pts"] = [QPointF(local), QPointF(local)]
         if tool == "marker":
             it["alpha"] = 255
         if tool == "highlight":
@@ -2557,6 +2561,14 @@ class ShotOverlay(QWidget):
         tool = self.tool
         if tool in ("pen", "marker", "poly"):
             self.draw_item["pts"].append(local)
+        elif tool == "leaf":
+            pts = self.draw_item["pts"]
+            p0 = pts[0]
+            if len(pts) < 3:
+                pts.extend([QPointF(p0), QPointF(p0)][: 3 - len(pts)])
+            if math.hypot(pts[1].x() - p0.x(), pts[1].y() - p0.y()) < 10.0:
+                pts[1] = QPointF(local)
+            pts[2] = QPointF(local)
         else:
             self.draw_item["pts"] = [self.draw_item["pts"][0], local]
 
@@ -2589,8 +2601,16 @@ class ShotOverlay(QWidget):
             b = pts[-1]
             if abs(a.x() - b.x()) < 2 and abs(a.y() - b.y()) < 2:
                 return
-        if it["kind"] in ("pen", "poly", "leaf") and len(pts) < 2:
+        if it["kind"] in ("pen", "poly") and len(pts) < 2:
             return
+        if it["kind"] == "leaf":
+            if len(pts) < 3:
+                return
+            p0 = pts[0]
+            if math.hypot(pts[1].x() - p0.x(), pts[1].y() - p0.y()) < 10.0:
+                return
+            if math.hypot(pts[2].x() - p0.x(), pts[2].y() - p0.y()) < 10.0:
+                return
         self._push_undo()
         self.items.append(it)
 
