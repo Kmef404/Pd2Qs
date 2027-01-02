@@ -338,6 +338,7 @@ class ShotOverlay(QWidget):
         self.retype_drag = None
         self.retype_start = None
         self.retype_lasso = []
+        self.retype_brush = 11
         self.retype_preview = None
         self.retype_region = None
         self.retype_ink = None
@@ -1155,7 +1156,7 @@ class ShotOverlay(QWidget):
         blocks = []
         err = ""
         try:
-            blocks = OcrEngine.recognize_blocks(img)
+            blocks = OcrEngine.recognize_blocks_tiled(img)
         except Exception as e:
             err = str(e)
         finally:
@@ -1341,7 +1342,7 @@ class ShotOverlay(QWidget):
         blocks = []
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            blocks = OcrEngine.recognize_blocks(img)
+            blocks = OcrEngine.recognize_blocks_tiled(img)
         except Exception as e:
             self.notify.emit("识别失败：%s" % e)
         finally:
@@ -1367,32 +1368,56 @@ class ShotOverlay(QWidget):
             rows = list(rows) + self._leftover_rows(src_img, rows, dst, src)
         except Exception:
             pass
+        h_img, w_img = src_img.shape[:2]
+        jobs = []
+        for r, text in rows:
+            t = (text or "").strip()
+            if not t:
+                continue
+            pr = self._retype_to_phys(r)
+            try:
+                lb = retype_engine.line_box(src_img, pr)
+            except Exception:
+                lb = pr
+            if lb[2] - lb[0] < 4 or lb[3] - lb[1] < 4:
+                lb = pr
+            jobs.append((lb, t))
+        jobs.sort(key=lambda x: (x[0][1], x[0][0]))
         try:
-            for r, text in rows:
-                t = (text or "").strip()
-                if not t:
-                    continue
+            for i, (lb, t) in enumerate(jobs):
                 try:
                     new = translate(t, dst, src=src or None)
                 except Exception:
                     continue
                 if not new or new == t:
                     continue
-                pr = self._retype_to_phys(r)
-                try:
-                    lb = retype_engine.line_box(src_img, pr)
-                except Exception:
-                    lb = pr
-                if lb[2] - lb[0] < 4 or lb[3] - lb[1] < 4:
-                    lb = pr
                 pad = int(max(3, round(2 + 2 * dpr)))
                 er = (max(0, lb[0] - pad), max(0, lb[1] - pad),
-                      min(src_img.shape[1], lb[2] + pad), min(src_img.shape[0], lb[3] + pad))
+                      min(w_img, lb[2] + pad), min(h_img, lb[3] + pad))
                 style = retype_engine.analyze_region(src_img, er) or {}
                 style.setdefault("align", "left")
+                if i + 1 < len(jobs):
+                    y_limit = max(lb[3] + 2, jobs[i + 1][0][1] - 4)
+                else:
+                    y_limit = min(h_img, lb[3] + int(max(6, (lb[3] - lb[1]) * 1.15)))
+                placed, size = self._fit_text_box(lb, new, style, w_img, y_limit)
+                params = dict(style)
+                params["size_px"] = size
+                params["anchor"] = "center"
+                params["align"] = "left"
                 try:
                     patch, win = retype_engine.make_patch(
-                        src_img, er, "rect", None, new, style, style.get("ink_box"), True
+                        src_img,
+                        er,
+                        "rect",
+                        None,
+                        new,
+                        params,
+                        style.get("ink_box"),
+                        True,
+                        0,
+                        placed,
+                        max(8, placed[2] - placed[0] - 2),
                     )
                 except Exception:
                     continue
@@ -1424,6 +1449,33 @@ class ShotOverlay(QWidget):
             self.notify.emit("已在原位替换 %d 处文字" % done)
         else:
             self.notify.emit("没有可替换的文字")
+
+    def _fit_text_box(self, lb, text, style, x_limit, y_limit):
+        x0, y0, x1, y1 = [int(round(v)) for v in lb]
+        hw = max(4, x1 - x0)
+        hh = max(4, y1 - y0)
+        font_key = (style or {}).get("font") or "msyh"
+        bold = bool((style or {}).get("bold"))
+        track = float((style or {}).get("tracking") or 0.0)
+        avail_w = max(hw + 2, int(x_limit) - x0)
+        avail_h = max(hh + 2, int(y_limit) - y0)
+        base = max(7, int(round(hh * 1.05)))
+        last = (hw, hh, base, 1)
+        for shrink in (1.0, 0.93, 0.86, 0.8, 0.74, 0.68):
+            size = max(6, int(round(base * shrink)))
+            for k in (1.0, 1.1, 1.22, 1.36, 1.52, 1.7, 1.9, 2.1, 2.4):
+                w = min(avail_w, max(hw + 6, int(round(hw * k))))
+                h = min(avail_h, max(hh + 2, int(round(hh * k))))
+                try:
+                    lines = retype_engine.layout_text(text, font_key, size, bold, track, w - 2)
+                except Exception:
+                    lines = [text]
+                need = len(lines) * size * 1.18
+                last = (w, h, size, len(lines))
+                if need <= h + 2:
+                    return (x0, y0, x0 + w, y0 + h), size
+        w, h, size, _n = last
+        return (x0, y0, x0 + w, y0 + h), size
 
     def _on_lang_changed(self, to):
         CFG["translate_to"] = to
@@ -1660,6 +1712,7 @@ class ShotOverlay(QWidget):
         self.retype_start = pos
         self.retype_drag = QRect(pos, QSize(1, 1))
         self.retype_lasso = [QPoint(pos)] if shape == "lasso" else []
+        self.retype_preview = None
         self.update()
 
     def _retype_move(self, e):
@@ -1684,11 +1737,44 @@ class ShotOverlay(QWidget):
         lasso = list(self.retype_lasso) if shape == "lasso" else []
         self.retype_drag = None
         self.retype_start = None
-        if rect.width() < 5 or rect.height() < 5:
+        if shape == "lasso":
             self.retype_lasso = []
+            pts = [p for p in lasso]
+            if len(pts) >= 2:
+                last = pts[-1]
+                if abs(last.x() - pos.x()) + abs(last.y() - pos.y()) >= 2:
+                    pts.append(QPoint(pos))
+            box = self._lasso_box(pts)
+            if len(pts) < 4 or box is None or box.width() < 8 or box.height() < 8:
+                self.update()
+                return
+            if self._lasso_perimeter(pts) < 26:
+                self.update()
+                return
+            self._retype_free_done(box, pts)
+            return
+        if rect.width() < 5 or rect.height() < 5:
             self.update()
             return
-        self._retype_free_done(rect, lasso)
+        self._retype_free_done(rect, [])
+
+    def _lasso_box(self, pts):
+        if not pts:
+            return None
+        xs = [p.x() for p in pts]
+        ys = [p.y() for p in pts]
+        r = QRect(QPoint(min(xs), min(ys)), QPoint(max(xs), max(ys))).normalized()
+        r = QRect(r.left(), r.top(), max(1, r.width()), max(1, r.height()))
+        r = r.intersected(self.sel)
+        if r.isNull() or r.width() < 4 or r.height() < 4:
+            return None
+        return r
+
+    def _lasso_perimeter(self, pts):
+        total = 0.0
+        for i in range(1, len(pts)):
+            total += abs(pts[i].x() - pts[i - 1].x()) + abs(pts[i].y() - pts[i - 1].y())
+        return total
 
     def _retype_free_done(self, rect, lasso=None):
         from ..ocr.engine import OcrEngine
@@ -1717,7 +1803,13 @@ class ShotOverlay(QWidget):
                     probe = sub
                     if lasso and len(lasso) >= 3:
                         probe = self._lasso_mask_sub(sub, pr, lasso)
-                    got = OcrEngine.recognize_blocks(retype_engine.rgb_qimg(probe))
+                        masked = src.copy()
+                        masked[max(0, pr[1]):pr[3], max(0, pr[0]):pr[2]] = probe
+                        inner = retype_engine.analyze_region(masked, pr) or {}
+                        if inner.get("ink_box"):
+                            style = inner
+                            style.setdefault("align", "left")
+                    got = OcrEngine.recognize_blocks_big(retype_engine.rgb_qimg(probe))
                     rows = []
                     for box, t, score in got:
                         bx, by, bw, bh = box
@@ -1763,10 +1855,12 @@ class ShotOverlay(QWidget):
         ]
         h, w = sub.shape[:2]
         try:
-            from PIL import Image, ImageDraw
+            from PIL import Image, ImageDraw, ImageFilter
 
             m = Image.new("L", (w, h), 0)
             ImageDraw.Draw(m).polygon(pts, fill=255)
+            brush = int(round(max(3, self.retype_brush * dpr * 0.5)))
+            m = m.filter(ImageFilter.MaxFilter(brush * 2 + 1))
             mask = np.array(m, dtype=np.uint8) > 0
         except Exception:
             return sub
@@ -1794,6 +1888,7 @@ class ShotOverlay(QWidget):
             ]
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
+            brush = int(round(max(1, self.retype_brush * dpr * 0.5))) if lasso else 0
             patch, win = retype_engine.make_patch(
                 src,
                 pr,
@@ -1802,6 +1897,8 @@ class ShotOverlay(QWidget):
                 self.retype_panel.text(),
                 self.retype_panel.params(),
                 self.retype_ink,
+                True,
+                brush,
             )
         except Exception as e:
             patch, win = None, None
@@ -1870,21 +1967,48 @@ class ShotOverlay(QWidget):
         if self.retype_drag is not None:
             shape = self.retype_panel.shape() if self.retype_panel else "rect"
             r = self.retype_drag.normalized()
-            p.setPen(QPen(QColor(45, 108, 255, 240), 1, Qt.DashLine))
-            p.setBrush(QColor(45, 108, 255, 36))
             if shape == "lasso" and len(self.retype_lasso) >= 2:
-                path = QPainterPath(self.retype_lasso[0])
-                for pt in self.retype_lasso[1:]:
-                    path.lineTo(pt)
-                path.closeSubpath()
-                p.drawPath(path)
+                self._paint_brush(p)
+            elif shape == "lasso":
+                p.setPen(QPen(QColor(45, 108, 255, 240), 2.2, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+                p.setBrush(Qt.NoBrush)
+                p.drawEllipse(r)
             elif shape == "ellipse":
+                p.setPen(QPen(QColor(45, 108, 255, 240), 1, Qt.DashLine))
+                p.setBrush(QColor(45, 108, 255, 36))
                 p.drawEllipse(r)
             elif shape == "round":
+                p.setPen(QPen(QColor(45, 108, 255, 240), 1, Qt.DashLine))
+                p.setBrush(QColor(45, 108, 255, 36))
                 p.drawRoundedRect(r, 6, 6)
             else:
+                p.setPen(QPen(QColor(45, 108, 255, 240), 1, Qt.DashLine))
+                p.setBrush(QColor(45, 108, 255, 36))
                 p.drawRect(r)
         p.restore()
+
+    def _paint_brush(self, p):
+        from PySide6.QtGui import QPainterPath
+
+        pts = self.retype_lasso
+        stroke = QPainterPath(pts[0])
+        for pt in pts[1:]:
+            stroke.lineTo(pt)
+        p.setBrush(Qt.NoBrush)
+        p.setPen(QPen(QColor(45, 108, 255, 95), self.retype_brush,
+                     Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPath(stroke)
+        p.setPen(QPen(QColor(130, 180, 255, 210), max(1.0, self.retype_brush * 0.16),
+                     Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+        p.drawPath(stroke)
+        if len(pts) >= 4:
+            closed = QPainterPath(pts[0])
+            for pt in pts[1:]:
+                closed.lineTo(pt)
+            closed.closeSubpath()
+            p.setBrush(QColor(45, 108, 255, 24))
+            p.setPen(QPen(QColor(255, 255, 255, 150), 1.1, Qt.DashLine))
+            p.drawPath(closed)
 
     def _exit_retype_mode(self):
         self.retype_on = False

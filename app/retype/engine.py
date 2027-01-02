@@ -112,7 +112,18 @@ def _blur(mask, r=1):
     return acc / float(max(1, n))
 
 
-def shape_mask(w, h, rect, shape="rect", lasso=None):
+def _grow_mask(mask, grow=0):
+    if grow <= 0:
+        return mask
+    from PIL import ImageFilter
+
+    k = int(grow) * 2 + 1
+    img = Image.fromarray((mask.astype(np.uint8)) * 255)
+    img = img.filter(ImageFilter.MaxFilter(k))
+    return np.array(img) > 127
+
+
+def shape_mask(w, h, rect, shape="rect", lasso=None, grow=0):
     img = Image.new("L", (max(1, w), max(1, h)), 0)
     d = ImageDraw.Draw(img)
     x0, y0, x1, y1 = [int(round(v)) for v in rect]
@@ -127,7 +138,41 @@ def shape_mask(w, h, rect, shape="rect", lasso=None):
         d.polygon([(float(p[0]), float(p[1])) for p in lasso], fill=255)
     else:
         d.rectangle([x0, y0, x1 - 1, y1 - 1], fill=255)
-    return np.array(img) > 127
+    mask = np.array(img) > 127
+    return _grow_mask(mask, grow)
+
+
+def layout_text(text, font_key="msyh", size=24, bold=False, tracking=0.0, max_w=0.0):
+    path, faux = font_files(font_key, bold)
+    font = _font(path, max(6, int(round(size))))
+    track_px = float(tracking) * max(6, int(round(size)))
+    out = []
+    for para in (text or "").replace("\r\n", "\n").replace("\r", "\n").split("\n"):
+        if not para:
+            out.append("")
+            continue
+        cur = ""
+        cur_w = 0.0
+        brk = -1
+        for ch in para:
+            cw = font.getlength(ch) + track_px
+            if cur and max_w > 4 and cur_w + cw > max_w:
+                if brk > 0:
+                    out.append(cur[:brk].rstrip())
+                    cur = cur[brk:].lstrip()
+                    brk = -1
+                else:
+                    out.append(cur)
+                    cur = ""
+                cur_w = sum(font.getlength(c) + track_px for c in cur)
+            cur += ch
+            cur_w += cw
+            if ch == " ":
+                brk = len(cur)
+        out.append(cur.rstrip())
+    while len(out) > 1 and not out[-1]:
+        out.pop()
+    return out or [""]
 
 
 def _interp(win, mask, axis):
@@ -293,9 +338,9 @@ def analyze_region(rgb, rect):
     return {
         "bg": to_hex(bg),
         "ink_box": (ix0, iy0, ix1, iy1),
-        "size_px": int(max(6, round(max(1.0, line_h) / 0.86))),
+        "size_px": int(max(6, round(max(1.0, line_h) / 0.97))),
         "color": to_hex(col),
-        "bold": density > 0.44,
+        "bold": density > 0.555,
         "density": density,
         "ink_w": iw,
         "lines": lines_n,
@@ -314,24 +359,26 @@ def _draw_text(base, target, text, params, win_size):
     bold = bool(params.get("bold"))
     tracking = float(params.get("tracking") or 0.0)
     align = params.get("align") or "left"
+    anchor = params.get("anchor") or "center"
+    wrap_w = float(params.get("wrap_w") or 0.0)
     size_px = int(params.get("size_px") or 0)
-    lines_n = max(1, text.count("\n") + 1)
+    lines = text.split("\n")
     auto = size_px <= 0
     if auto:
-        size_px = max(6, int(round(th / lines_n / 0.86)))
-    layer = render_text_layer(text, font_key, size_px, color, bold, tracking, align)
+        size_px = max(6, int(round(th / float(max(1, len(lines))))))
+    if wrap_w > 8:
+        lines = layout_text(text, font_key, size_px, bold, tracking, wrap_w)
+        if not "\n".join(lines).strip():
+            return base
+    layer = render_text_layer("\n".join(lines), font_key, size_px, color, bold, tracking, align)
     if layer is None:
         return base
     W, H = win_size
     scale = 1.0
-    if auto:
-        scale = (th * 0.99) / max(1, layer.height)
-    if layer.height * scale > th * 1.6:
-        scale = min(scale, th * 1.6 / layer.height)
-    if layer.width * scale > W - 2:
-        scale = (W - 2) / layer.width
-    if layer.height * scale > H - 2:
-        scale = min(scale, (H - 2) / layer.height)
+    if auto or layer.height > th * 1.04:
+        scale = th / float(max(1, layer.height))
+    if layer.width * scale > max(4, W - 2):
+        scale = min(scale, (W - 2) / float(max(1, layer.width)))
     if abs(scale - 1.0) > 0.01:
         nw = max(1, int(round(layer.width * scale)))
         nh = max(1, int(round(layer.height * scale)))
@@ -345,7 +392,12 @@ def _draw_text(base, target, text, params, win_size):
         px = tx1 - lw
     else:
         px = tx0
-    py = ty0 + (th - lh) / 2.0
+    if anchor == "bottom":
+        py = ty1 - lh
+    elif anchor == "top":
+        py = ty0
+    else:
+        py = ty0 + (th - lh) / 2.0
     px = int(round(px + dx))
     py = int(round(py + dy))
     canvas = Image.fromarray(np.clip(base, 0, 255).astype(np.uint8)).convert("RGBA")
@@ -424,7 +476,8 @@ def line_box(rgb, rect, grow=0.45):
     return (nx0, ny0, max(nx0 + 1, min(w, nx1)), max(ny0 + 1, min(h, ny1)))
 
 
-def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_box=None, hard=False):
+def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_box=None, hard=False,
+               grow=0, place=None, wrap_w=None):
     params = dict(params or {})
     h, w = rgb.shape[:2]
     x0, y0, x1, y1 = [int(round(v)) for v in rect]
@@ -443,6 +496,15 @@ def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_bo
             ay0 = min(ay0, iy0 - 2)
             ax1 = max(ax1, ix1 + 2)
             ay1 = max(ay1, iy1 + 2)
+    pb = None
+    if place:
+        pb = [int(round(v)) for v in place]
+        pb[2] = max(pb[0] + 2, pb[2])
+        pb[3] = max(pb[1] + 2, pb[3])
+        ax0 = min(ax0, pb[0] - 2)
+        ay0 = min(ay0, pb[1] - 2)
+        ax1 = max(ax1, pb[2] + 2)
+        ay1 = max(ay1, pb[3] + 2)
     wx0, wy0 = max(0, ax0), max(0, ay0)
     wx1, wy1 = min(w, ax1), min(h, max(ay1, ay0 + 2))
     win = rgb[wy0:wy1, wx0:wx1].astype(np.float32)
@@ -450,7 +512,7 @@ def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_bo
     lasso_local = None
     if lasso:
         lasso_local = [(float(p[0]) - wx0, float(p[1]) - wy0) for p in lasso]
-    mask = shape_mask(wx1 - wx0, wy1 - wy0, sub, shape, lasso_local)
+    mask = shape_mask(wx1 - wx0, wy1 - wy0, sub, shape, lasso_local, grow)
     if ib is not None and not lasso and shape in ("rect", "round"):
         mx0, my0 = max(0, ib[0] - wx0), max(0, ib[1] - wy0)
         mx1, my1 = min(wx1 - wx0, ib[2] - wx0), min(wy1 - wy0, ib[3] - wy0)
@@ -458,14 +520,25 @@ def make_patch(rgb, rect, shape="rect", lasso=None, text="", params=None, ink_bo
             mask[my0:my1, mx0:mx1] = True
     filled = _fill(win, mask, hard)
     target = sub
-    if ink_box:
+    if ib is not None:
         target = (
-            max(0, int(ink_box[0]) - wx0),
-            max(0, int(ink_box[1]) - wy0),
-            min(wx1 - wx0, int(ink_box[2]) - wx0),
-            min(wy1 - wy0, int(ink_box[3]) - wy0),
+            max(0, int(ib[0]) - wx0),
+            max(0, int(ib[1]) - wy0),
+            min(wx1 - wx0, int(ib[2]) - wx0),
+            min(wy1 - wy0, int(ib[3]) - wy0),
         )
         if target[2] - target[0] < 4 or target[3] - target[1] < 4:
             target = sub
+    if pb is not None:
+        pt = (
+            max(0, pb[0] - wx0),
+            max(0, pb[1] - wy0),
+            min(wx1 - wx0, pb[2] - wx0),
+            min(wy1 - wy0, pb[3] - wy0),
+        )
+        if pt[2] - pt[0] >= 4 and pt[3] - pt[1] >= 4:
+            target = pt
+    if wrap_w:
+        params["wrap_w"] = float(wrap_w)
     out = _draw_text(filled, target, text, params, (wx1 - wx0, wy1 - wy0))
     return np.clip(out, 0, 255).astype(np.uint8), (wx0, wy0, wx1, wy1)
