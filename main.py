@@ -1102,6 +1102,15 @@ def _install_crash_log():
         return None
     f.write("\n===== %s pid=%d =====\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))
     try:
+        ef = open(base / "stderr.log", "a", buffering=1, encoding="utf-8", errors="replace")
+        ef.write("\n===== %s pid=%d =====\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid()))
+        os.dup2(ef.fileno(), 1)
+        os.dup2(ef.fileno(), 2)
+        sys.stdout = ef
+        sys.stderr = ef
+    except Exception:
+        pass
+    try:
         faulthandler.enable(f, all_threads=True)
     except Exception:
         pass
@@ -1231,6 +1240,47 @@ def _ocr_flow_selftest(mode="full"):
     return 0
 
 
+def _real_right_click(ov):
+    import time
+
+    from PySide6.QtCore import QEvent, QPoint, QPointF, Qt
+    from PySide6.QtGui import QMouseEvent
+    from PySide6.QtWidgets import QApplication
+
+    from app.logbook import trace
+
+    def pump(ms):
+        end = time.time() + ms / 1000.0
+        while time.time() < end:
+            QApplication.processEvents()
+            time.sleep(0.01)
+
+    def send(widget, kind, pos, btn):
+        gp = widget.mapToGlobal(pos)
+        ev = QMouseEvent(kind, QPointF(pos), QPointF(gp), btn, btn, Qt.NoModifier)
+        QApplication.sendEvent(widget, ev)
+
+    lay = ov.text_layer
+    if lay is not None:
+        b = lay.browser
+        c = b.rect().center()
+        trace("exit: focus panel first")
+        send(b, QEvent.MouseButtonPress, c, Qt.LeftButton)
+        send(b, QEvent.MouseButtonRelease, c, Qt.LeftButton)
+        pump(250)
+        trace("exit: focus widget=%s" % type(QApplication.focusWidget()).__name__)
+    pos = QPoint(ov.sel.left() + 24, ov.sel.top() + 24)
+    trace("exit: right click at %d,%d layer=%s"
+          % (pos.x(), pos.y(), ov.text_layer.isVisible() if ov.text_layer else None))
+    send(ov, QEvent.MouseButtonPress, pos, Qt.RightButton)
+    trace("exit: press sent")
+    send(ov, QEvent.MouseButtonRelease, pos, Qt.RightButton)
+    trace("exit: release sent")
+    pump(400)
+    trace("exit: layer now=%s"
+          % (ov.text_layer.isVisible() if ov.text_layer else None))
+
+
 def _real_drag_click(ov):
     import time
 
@@ -1303,6 +1353,7 @@ def _ocr_flow_real(app):
         if ov is not None and ov._ocr_ready and not st["done"]:
             st["done"] = time.time()
             trace("real: ocr ready rows=%d" % len(ov.text_blocks))
+            QTimer.singleShot(600, lambda: _real_right_click(ov))
         if st["done"] and time.time() - st["done"] > 5.0:
             loop.quit()
 

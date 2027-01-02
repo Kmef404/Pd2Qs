@@ -90,6 +90,9 @@ class TextLayer(QFrame):
 
         self.browser = QPlainTextEdit()
         self.browser.setReadOnly(True)
+        self.browser.setFocusPolicy(Qt.NoFocus)
+        self.browser.setAttribute(Qt.WA_InputMethodEnabled, False)
+        self.browser.setInputMethodHints(Qt.ImhNone)
         self.browser.setFrameShape(QFrame.NoFrame)
         self.browser.setLineWrapMode(QPlainTextEdit.WidgetWidth)
         self.browser.setWordWrapMode(QTextOption.WrapAtWordBoundaryOrAnywhere)

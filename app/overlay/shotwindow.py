@@ -1724,20 +1724,39 @@ class ShotOverlay(QWidget):
             pass
 
     def _exit_text_mode(self):
+        from ..logbook import trace
+
+        trace("exit text: begin")
         self._ocr_ready = False
         self.text_blocks = []
         self.text_hover = -1
         self.text_src = ""
-        if self.text_layer is not None:
-            self.text_layer.hide()
-        if self.sel_bar is not None:
-            self.sel_bar.hide()
-        if self.lang_bar is not None:
-            self.lang_bar.hide()
-        if self.result_box is not None:
-            self.result_box.hide()
+        try:
+            fw = QApplication.focusWidget()
+        except Exception:
+            fw = None
+        if fw is not None:
+            try:
+                self.setFocus(Qt.OtherFocusReason)
+                fw.clearFocus()
+            except Exception:
+                pass
+            try:
+                QApplication.inputMethod().reset()
+            except Exception:
+                pass
+        trace("exit text: focus moved")
+        for w in (self.text_layer, self.sel_bar, self.lang_bar, self.result_box):
+            if w is None:
+                continue
+            try:
+                w.hide()
+            except Exception:
+                pass
+        trace("exit text: widgets hidden")
         self.setCursor(Qt.CrossCursor)
         self.update()
+        trace("exit text: done")
 
     def _block_at(self, pos):
         for i, b in enumerate(self.text_blocks):
