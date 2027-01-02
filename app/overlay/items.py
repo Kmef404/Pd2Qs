@@ -200,6 +200,59 @@ def _leaf_path(pts, w):
     return path
 
 
+def item_bounds(it):
+    k = it.get("kind")
+    pts = it.get("pts") or []
+    extra = it.get("extra") or {}
+    if k in ("watermark", "retype"):
+        r = extra.get("rect")
+        return QRectF(r) if r is not None else QRectF()
+    if k == "number":
+        if not pts:
+            return QRectF()
+        size = float(max(16, int(it.get("size", 22))))
+        c = pts[0]
+        r = QRectF(c.x() - size, c.y() - size, size * 2, size * 2)
+        note = extra.get("note") or ""
+        if note:
+            if len(note) > 24:
+                note = note[:23] + "…"
+            f = QFont("Microsoft YaHei UI")
+            f.setPixelSize(max(12, int(size * 0.58)))
+            fm = QFontMetricsF(f)
+            tw = fm.horizontalAdvance(note)
+            th = fm.height()
+            r = r.united(QRectF(c.x() + size + 6, c.y() - th / 2, tw + 6, th))
+        return r
+    if k == "text":
+        if not pts:
+            return QRectF()
+        text = it.get("text") or ""
+        f = QFont("Microsoft YaHei UI")
+        f.setPixelSize(int(it.get("size", 18)))
+        f.setBold(bool(it.get("bold", False)))
+        fm = QFontMetricsF(f)
+        lines = text.split("\n") if text else [""]
+        w = 0.0
+        for line in lines:
+            w = max(w, fm.horizontalAdvance(line))
+        h = fm.lineSpacing() * max(1, len(lines))
+        return QRectF(pts[0].x(), pts[0].y(), max(w, 6.0), h)
+    if k in ("automosaic", "mosaic_auto"):
+        r = QRectF()
+        for b in extra.get("boxes", []):
+            r = r.united(QRectF(b))
+        return r
+    if not pts:
+        return QRectF()
+    xs = [p.x() for p in pts]
+    ys = [p.y() for p in pts]
+    pad = max(2.0, float(it.get("w", 3)) * 1.6)
+    return QRectF(
+        min(xs) - pad, min(ys) - pad, max(xs) - min(xs) + pad * 2, max(ys) - min(ys) + pad * 2
+    )
+
+
 def paint_items(painter, items, base=None, dpr=1.0):
     for it in items:
         try:
