@@ -1,4 +1,5 @@
 import numpy as np
+from PIL import Image
 
 from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
@@ -92,6 +93,19 @@ NOTE_PALETTE = [
     "#FFFFFF",
     "#1C1C1E",
 ]
+
+
+def _luma_of(color):
+    r, g, b = [float(v) / 255.0 for v in list(color)[:3]]
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def _contrast_ratio(a, b):
+    la = _luma_of(a)
+    lb = _luma_of(b)
+    hi = max(la, lb)
+    lo = min(la, lb)
+    return (hi + 0.05) / (lo + 0.05)
 
 
 class _Swatch(QToolButton):
@@ -261,6 +275,7 @@ class ShotOverlay(QWidget):
     copied = Signal(QImage)
     saved = Signal(QImage)
     pinned = Signal(QImage)
+    translated = Signal(QImage, QPoint)
     collageRequested = Signal(QImage)
     regionSelected = Signal(QRect, str)
     notify = Signal(str)
@@ -1280,7 +1295,7 @@ class ShotOverlay(QWidget):
             )
             return
         if self._trans_inplace:
-            self._translate_inplace(src, dst)
+            self._translate_card(src, dst)
             return
         text = (self._trans_payload or "").strip()
         if not text:
@@ -1327,7 +1342,7 @@ class ShotOverlay(QWidget):
         y = int(max(6, min(y, self.height() - h - 6)))
         p.setGeometry(x, y, w, h)
 
-    def _translate_inplace(self, src, dst):
+    def _translate_card(self, src, dst):
         from ..ocr.engine import OcrEngine
         from ..ocr.translate import translate
 
@@ -1340,142 +1355,128 @@ class ShotOverlay(QWidget):
             self.lang_bar.repaint()
         QApplication.processEvents()
         blocks = []
+        err = ""
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
             blocks = OcrEngine.recognize_blocks_tiled(img)
         except Exception as e:
-            self.notify.emit("识别失败：%s" % e)
+            err = str(e)
         finally:
             QApplication.restoreOverrideCursor()
         if not blocks:
             if self.lang_bar is not None:
                 self.lang_bar.set_busy(False)
             self._close_lang_bar()
-            self.notify.emit("这一块没有识别到文字")
+            self.notify.emit("识别失败：%s" % err if err else "这一块没有识别到文字")
             return
         rows = self._rows_from_blocks(blocks)
         src_img = self._retype_source()
-        if src_img is None:
-            if self.lang_bar is not None:
-                self.lang_bar.set_busy(False)
-            self._close_lang_bar()
-            return
-        dpr = self.sel_dpr or 1.0
-        done = 0
+        if src_img is not None:
+            try:
+                rows = list(rows) + self._leftover_rows(src_img, rows, dst, src)
+            except Exception:
+                pass
+        rows.sort(key=lambda x: (int(x[0].top() / 10), x[0].left()))
+        paras = []
+        styles = []
         QApplication.setOverrideCursor(Qt.WaitCursor)
         QApplication.processEvents()
         try:
-            rows = list(rows) + self._leftover_rows(src_img, rows, dst, src)
-        except Exception:
-            pass
-        h_img, w_img = src_img.shape[:2]
-        jobs = []
-        for r, text in rows:
-            t = (text or "").strip()
-            if not t:
-                continue
-            pr = self._retype_to_phys(r)
-            try:
-                lb = retype_engine.line_box(src_img, pr)
-            except Exception:
-                lb = pr
-            if lb[2] - lb[0] < 4 or lb[3] - lb[1] < 4:
-                lb = pr
-            jobs.append((lb, t))
-        jobs.sort(key=lambda x: (x[0][1], x[0][0]))
-        try:
-            for i, (lb, t) in enumerate(jobs):
+            for r, text in rows:
+                t = (text or "").strip()
+                if not t:
+                    continue
                 try:
                     new = translate(t, dst, src=src or None)
                 except Exception:
                     continue
-                if not new or new == t:
+                new = (new or "").strip()
+                if not new:
                     continue
-                pad = int(max(3, round(2 + 2 * dpr)))
-                er = (max(0, lb[0] - pad), max(0, lb[1] - pad),
-                      min(w_img, lb[2] + pad), min(h_img, lb[3] + pad))
-                style = retype_engine.analyze_region(src_img, er) or {}
-                style.setdefault("align", "left")
-                if i + 1 < len(jobs):
-                    y_limit = max(lb[3] + 2, jobs[i + 1][0][1] - 4)
-                else:
-                    y_limit = min(h_img, lb[3] + int(max(6, (lb[3] - lb[1]) * 1.15)))
-                placed, size = self._fit_text_box(lb, new, style, w_img, y_limit)
-                params = dict(style)
-                params["size_px"] = size
-                params["anchor"] = "center"
-                params["align"] = "left"
-                try:
-                    patch, win = retype_engine.make_patch(
-                        src_img,
-                        er,
-                        "rect",
-                        None,
-                        new,
-                        params,
-                        style.get("ink_box"),
-                        True,
-                        0,
-                        placed,
-                        max(8, placed[2] - placed[0] - 2),
-                    )
-                except Exception:
-                    continue
-                if patch is None or win is None:
-                    continue
-                q = retype_engine.rgb_qimg(patch)
-                lr = QRect(
-                    int(round(win[0] / dpr)),
-                    int(round(win[1] / dpr)),
-                    max(1, int(round((win[2] - win[0]) / dpr))),
-                    max(1, int(round((win[3] - win[1]) / dpr))),
-                )
-                if done == 0:
-                    self._push_undo()
-                it = new_item("retype", self.color, self.stroke)
-                it["extra"]["rect"] = QRectF(lr)
-                it["extra"]["patch"] = q.copy()
-                it["extra"]["text"] = new
-                self.items.append(it)
-                done += 1
+                paras.append(new)
+                if src_img is not None:
+                    try:
+                        st = retype_engine.analyze_region(src_img, self._retype_to_phys(r)) or {}
+                    except Exception:
+                        st = {}
+                    if st:
+                        styles.append((int(st.get("size_px") or 0), st))
         finally:
             QApplication.restoreOverrideCursor()
-        self.retype_src = None
         if self.lang_bar is not None:
             self.lang_bar.set_busy(False)
         self._close_lang_bar()
-        self.update()
-        if done:
-            self.notify.emit("已在原位替换 %d 处文字" % done)
-        else:
-            self.notify.emit("没有可替换的文字")
+        if not paras:
+            self.notify.emit("没有可翻译的文字")
+            return
+        card = self._translate_card_image(paras, styles)
+        if card is None or card.isNull():
+            self.notify.emit("译文生成失败")
+            return
+        pos = self.sel.topLeft() + self.vrect.topLeft()
+        self.translated.emit(card, pos)
+        self.finish()
 
-    def _fit_text_box(self, lb, text, style, x_limit, y_limit):
-        x0, y0, x1, y1 = [int(round(v)) for v in lb]
-        hw = max(4, x1 - x0)
-        hh = max(4, y1 - y0)
-        font_key = (style or {}).get("font") or "msyh"
-        bold = bool((style or {}).get("bold"))
-        track = float((style or {}).get("tracking") or 0.0)
-        avail_w = max(hw + 2, int(x_limit) - x0)
-        avail_h = max(hh + 2, int(y_limit) - y0)
-        base = max(7, int(round(hh * 1.05)))
-        last = (hw, hh, base, 1)
-        for shrink in (1.0, 0.93, 0.86, 0.8, 0.74, 0.68):
-            size = max(6, int(round(base * shrink)))
-            for k in (1.0, 1.1, 1.22, 1.36, 1.52, 1.7, 1.9, 2.1, 2.4):
-                w = min(avail_w, max(hw + 6, int(round(hw * k))))
-                h = min(avail_h, max(hh + 2, int(round(hh * k))))
-                try:
-                    lines = retype_engine.layout_text(text, font_key, size, bold, track, w - 2)
-                except Exception:
-                    lines = [text]
-                need = len(lines) * size * 1.18
-                last = (w, h, size, len(lines))
-                if need <= h + 2:
-                    return (x0, y0, x0 + w, y0 + h), size
-        w, h, size, _n = last
-        return (x0, y0, x0 + w, y0 + h), size
+    def _translate_card_image(self, paras, styles):
+        dpr = self.sel_dpr or 1.0
+        font_key = "msyh"
+        bold = False
+        size = 0.0
+        bg_hex = ""
+        fg_hex = ""
+        if styles:
+            styles.sort(key=lambda x: -x[0])
+            st = styles[0][1]
+            font_key = st.get("font") or "msyh"
+            bold = bool(st.get("bold"))
+            size = float(st.get("size_px") or 0)
+            bg_hex = st.get("bg") or ""
+            fg_hex = st.get("color") or ""
+        if size <= 0:
+            size = 22.0 * dpr
+        size = max(14.0 * dpr, min(30.0 * dpr, size))
+        w_sel = int(max(340 * dpr, self.sel.width() * dpr))
+        w_sel = int(min(w_sel, 960 * dpr))
+        margin = int(round(18 * dpr))
+        cap_h = int(max(240 * dpr, (self.height() - 90) * dpr))
+        bg_rgb = retype_engine.parse_color(bg_hex) if bg_hex else (250, 250, 252)
+        fg_rgb = retype_engine.parse_color(fg_hex) if fg_hex else (28, 28, 32)
+        if _contrast_ratio(bg_rgb, fg_rgb) < 2.6:
+            fg_rgb = (22, 22, 26) if _luma_of(bg_rgb) > 0.55 else (248, 248, 252)
+        if _contrast_ratio(bg_rgb, fg_rgb) < 2.6:
+            bg_rgb = (247, 247, 249)
+            fg_rgb = (26, 26, 30)
+        cur = size
+        tw = w_sel - 2 * margin
+        layer = None
+        for _ in range(10):
+            text = self._wrap_paragraphs(paras, font_key, cur, bold, tw)
+            layer = retype_engine.render_text_layer(
+                text, font_key, cur, tuple(int(v) for v in fg_rgb), bold, 0.0, "left"
+            )
+            if layer is None:
+                return None
+            if layer.width + 2 * margin <= w_sel and layer.height + 2 * margin <= cap_h:
+                break
+            if cur <= 13.0 * dpr:
+                break
+            cur = max(13.0 * dpr, cur * 0.92)
+        cw = int(max(w_sel, layer.width + 2 * margin))
+        chh = int(layer.height + 2 * margin)
+        card = Image.new("RGB", (cw, chh), tuple(int(v) for v in bg_rgb))
+        card.paste(layer, (margin, margin), layer)
+        return retype_engine.rgb_qimg(np.asarray(card))
+
+    def _wrap_paragraphs(self, paras, font_key, size, bold, max_w):
+        out = []
+        for i, p in enumerate(paras):
+            if i:
+                out.append("")
+            try:
+                out.extend(retype_engine.layout_text(p, font_key, size, bold, 0.0, max_w))
+            except Exception:
+                out.append(p)
+        return "\n".join(out)
 
     def _on_lang_changed(self, to):
         CFG["translate_to"] = to
