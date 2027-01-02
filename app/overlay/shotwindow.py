@@ -2529,8 +2529,16 @@ class ShotOverlay(QWidget):
                     px = int((g.x() - s.rect.x()) * s.dpr)
                     py = int((g.y() - s.rect.y()) * s.dpr)
                     c = s.image.pixelColor(px, py)
-                    QApplication.clipboard().setText(c.name().upper())
-                    self._toast("已复制颜色 %s" % c.name().upper(), pos)
+                    hexc = c.name().upper()
+                    QApplication.clipboard().setText(hexc)
+                    self.color = hexc
+                    CFG["color"] = hexc
+                    if self.bar is not None:
+                        try:
+                            self.bar.set_color(hexc)
+                        except Exception:
+                            pass
+                    self._toast("已取色 %s，已设为当前颜色" % hexc, pos)
                     return
         it = new_item(tool, self.color, self.stroke)
         it["pts"] = [QPointF(local), QPointF(local)]
@@ -2547,7 +2555,7 @@ class ShotOverlay(QWidget):
             return
         local = QPointF(pos.x() - self.sel.left(), pos.y() - self.sel.top())
         tool = self.tool
-        if tool in ("pen", "marker", "poly", "leaf"):
+        if tool in ("pen", "marker", "poly"):
             self.draw_item["pts"].append(local)
         else:
             self.draw_item["pts"] = [self.draw_item["pts"][0], local]

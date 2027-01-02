@@ -129,11 +129,12 @@ def pixelate(painter, base, rect_logical, dpr, block=MOSAIC_BLOCK, strength=1.0)
 
 def _arrow_head(p0, p1, size):
     ang = math.atan2(p1.y() - p0.y(), p1.x() - p0.x())
-    a1 = ang - math.pi / 7
-    a2 = ang + math.pi / 7
-    p2 = QPointF(p1.x() - size * math.cos(a1), p1.y() - size * math.sin(a1))
-    p3 = QPointF(p1.x() - size * math.cos(a2), p1.y() - size * math.sin(a2))
-    return QPolygonF([p1, p2, p3])
+    bx = p1.x() - size * math.cos(ang)
+    by = p1.y() - size * math.sin(ang)
+    half = size * 0.45
+    sx = -math.sin(ang) * half
+    sy = math.cos(ang) * half
+    return QPolygonF([p1, QPointF(bx + sx, by + sy), QPointF(bx - sx, by - sy)])
 
 
 def _resample(pts, step=2.0):
@@ -357,12 +358,21 @@ def _paint_one(p, it, base, dpr):
         if len(pts) < 2:
             return
         p0, p1 = pts[0], pts[-1]
+        dx = p1.x() - p0.x()
+        dy = p1.y() - p0.y()
+        ln = math.hypot(dx, dy)
+        if ln < 0.5:
+            return
+        ux = dx / ln
+        uy = dy / ln
+        head = min(max(11.0, float(it["w"]) * 5.0), ln * 0.92)
+        shaft = QPointF(p1.x() - ux * head * 0.74, p1.y() - uy * head * 0.74)
         p.setPen(_pen(it))
         p.setBrush(Qt.NoBrush)
-        p.drawLine(p0, p1)
+        p.drawLine(p0, shaft)
         p.setBrush(QBrush(col))
         p.setPen(Qt.NoPen)
-        p.drawPolygon(_arrow_head(p0, p1, max(10.0, it["w"] * 4.2)))
+        p.drawPolygon(_arrow_head(p0, p1, head))
         return
 
     if k == "line":
