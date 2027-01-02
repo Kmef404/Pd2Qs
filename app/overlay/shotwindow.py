@@ -302,6 +302,7 @@ class ShotOverlay(QWidget):
         self.number_btn_under = None
         self.note_edit = None
         self.note_item = None
+        self.wm_edit = None
         self._note_orig = None
         self._undo_snapshot = None
         self.sel_item = None
@@ -365,6 +366,9 @@ class ShotOverlay(QWidget):
                 self._long_finish()
             return
         if key == Qt.Key_Escape:
+            if self.wm_edit is not None and self.wm_edit.isVisible():
+                self._close_watermark_input()
+                return
             if self.note_edit is not None and self.note_edit.isVisible():
                 self._close_number_note()
                 return
@@ -386,6 +390,9 @@ class ShotOverlay(QWidget):
             if self._delete_sel_item():
                 return
         if key == Qt.Key_Return or key == Qt.Key_Enter:
+            if self.wm_edit is not None and self.wm_edit.isVisible():
+                self._commit_watermark()
+                return
             if self.note_edit is not None and self.note_edit.isVisible():
                 self._commit_number_note()
                 return
@@ -428,6 +435,11 @@ class ShotOverlay(QWidget):
         if self.note_edit is not None and self.note_edit.isVisible():
             if not self.note_edit.geometry().contains(pos):
                 self._commit_number_note()
+                return
+
+        if self.wm_edit is not None and self.wm_edit.isVisible():
+            if not self.wm_edit.geometry().contains(pos):
+                self._commit_watermark()
                 return
 
         if self.retype_on:
@@ -934,22 +946,70 @@ class ShotOverlay(QWidget):
             self.cancel()
 
     def do_watermark(self):
-        from PySide6.QtCore import QRectF as _QRectF
-
         text = (CFG.get("watermark") or "").strip()
         if not text:
-            text, ok = QInputDialog.getText(self, "水印文字", "输入水印文字：")
-            if not ok or not text.strip():
-                return
-            CFG["watermark"] = text.strip()
-            text = text.strip()
+            self._start_watermark_input()
+            return
+        self._apply_watermark(text)
+
+    def _apply_watermark(self, text):
+        from PySide6.QtCore import QRectF as _QRectF
+
+        text = (text or "").strip()
+        if not text:
+            return
         it = new_item("watermark", self.color, self.stroke)
         it["text"] = text
-        it["size"] = max(13, self.font_size - 4)
+        it["size"] = max(16, self.font_size)
         it["extra"]["rect"] = _QRectF(0, 0, self.sel.width(), self.sel.height())
         self._push_undo()
         self.items.append(it)
         self.update()
+
+    def _start_watermark_input(self):
+        if self.wm_edit is not None:
+            self.wm_edit.show()
+            self.wm_edit.raise_()
+            self.wm_edit.setFocus()
+            return
+        ed = QLineEdit(self)
+        ed.setStyleSheet(
+            "QLineEdit{background:rgba(20,20,24,240);color:#f2f2f7;border:1px solid #2d6cff;"
+            "border-radius:7px;padding:6px 10px;font-family:'Microsoft YaHei UI';font-size:13px;}"
+        )
+        ed.setPlaceholderText("输入水印文字，回车添加，Esc 取消")
+        ed.setMaxLength(40)
+        ed.setText(CFG.get("watermark") or "")
+        w = 320
+        h = 36
+        x = self.sel.left() + max(0, (self.sel.width() - w) // 2)
+        y = self.sel.top() + 26
+        x = max(8, min(x, self.width() - w - 8))
+        y = max(8, min(y, self.height() - h - 8))
+        ed.setGeometry(int(x), int(y), int(w), int(h))
+        ed.show()
+        ed.raise_()
+        ed.setFocus()
+        ed.selectAll()
+        ed.returnPressed.connect(self._commit_watermark)
+        self.wm_edit = ed
+
+    def _commit_watermark(self):
+        ed = self.wm_edit
+        if ed is None:
+            return
+        text = ed.text().strip()
+        self._close_watermark_input()
+        if text:
+            CFG["watermark"] = text
+            self._apply_watermark(text)
+
+    def _close_watermark_input(self):
+        if self.wm_edit is not None:
+            self.wm_edit.hide()
+            self.wm_edit.deleteLater()
+            self.wm_edit = None
+        self.setFocus()
 
     def _grab_for_ocr(self):
         img = self.render()

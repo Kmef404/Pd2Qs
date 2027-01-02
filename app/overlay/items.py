@@ -447,10 +447,10 @@ def _paint_one(p, it, base, dpr):
         if not text:
             return
         f = QFont("Microsoft YaHei UI")
-        f.setPixelSize(int(it.get("size", 16)))
+        f.setPixelSize(int(it.get("size", 18)))
         p.setFont(f)
         c = QColor(it["color"])
-        c.setAlpha(int(60 * it.get("alpha", 255) / 255))
+        c.setAlpha(int(92 * it.get("alpha", 255) / 255))
         p.setPen(QPen(c))
         rect = it.get("extra", {}).get("rect")
         if rect is None:
