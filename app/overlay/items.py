@@ -373,7 +373,7 @@ def _paint_one(p, it, base, dpr):
         pixelate(p, base, r, dpr, MOSAIC_BLOCK)
         return
 
-    if k == "mosaic_auto":
+    if k in ("automosaic", "mosaic_auto"):
         boxes = it.get("extra", {}).get("boxes", [])
         for b in boxes:
             pixelate(p, base, QRectF(b), dpr, MOSAIC_BLOCK)

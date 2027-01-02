@@ -1,6 +1,6 @@
 import numpy as np
 
-from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
+from PySide6.QtCore import QEvent, QPoint, QPointF, QRect, QRectF, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import (
     QColor,
     QFont,
@@ -148,7 +148,8 @@ class NoteBar(QFrame):
         self.note_sw, self.note_more = self._row(lay, "文字")
         self.num_sw, self.num_more = self._row(lay, "序号")
 
-        self.edit.returnPressed.connect(self.commitRequested)
+        self.edit.returnPressed.connect(self._on_return)
+        self.edit.installEventFilter(self)
         self.btn_x.clicked.connect(self.cancelRequested)
         for s in self.note_sw:
             s.clicked.connect(lambda _=False, c=s.color: self._pick_note(c))
@@ -220,7 +221,21 @@ class NoteBar(QFrame):
     def note(self):
         return self.edit.text()
 
+    def _on_return(self):
+        self.commitRequested.emit()
+
+    def eventFilter(self, obj, ev):
+        if obj is self.edit and ev.type() == QEvent.KeyPress:
+            if ev.key() in (Qt.Key_Return, Qt.Key_Enter):
+                self._on_return()
+                return True
+        return super().eventFilter(obj, ev)
+
     def keyPressEvent(self, e):
+        if e.key() in (Qt.Key_Return, Qt.Key_Enter):
+            self._on_return()
+            e.accept()
+            return
         if e.key() == Qt.Key_Escape:
             self.cancelRequested.emit()
             return
@@ -346,6 +361,9 @@ class ShotOverlay(QWidget):
             self.cancel()
             return
         if key == Qt.Key_Return or key == Qt.Key_Enter:
+            if self.note_edit is not None and self.note_edit.isVisible():
+                self._commit_number_note()
+                return
             self.do_copy()
             return
         if mods & Qt.ControlModifier:
@@ -936,6 +954,94 @@ class ShotOverlay(QWidget):
         rows.sort(key=lambda x: (int(x[0].top() / 10), x[0].left()))
         return rows
 
+    def _leftover_rows(self, src_img, rows, dst, src):
+        from ..ocr.engine import OcrEngine, qimage_to_rgb_array
+        from ..ocr.translate import translate
+
+        if src_img is None:
+            return []
+        arr = src_img if isinstance(src_img, np.ndarray) else qimage_to_rgb_array(src_img)
+        if arr is None:
+            return []
+        dpr = self.sel_dpr or 1.0
+        covered = []
+        for r, _t in rows:
+            q = self._retype_to_phys(r)
+            covered.append((q[0], q[1], q[2], q[3]))
+        h, w = arr.shape[:2]
+        gray = arr.astype(np.int16).mean(axis=2)
+        bg = float(np.median(gray))
+        if bg > 110:
+            ink = gray < bg - 38
+        else:
+            ink = gray > bg + 38
+        row_sum = ink.sum(axis=1)
+        row_thr = max(2, int(w * 0.004))
+        bands = []
+        start = None
+        for y in range(h):
+            on = row_sum[y] > row_thr
+            if on and start is None:
+                start = y
+            elif not on and start is not None:
+                if y - start >= 6:
+                    bands.append((start, y))
+                start = None
+        if start is not None and h - start >= 6:
+            bands.append((start, h))
+        out = []
+        for bs, be in bands:
+            seg = ink[bs:be]
+            nz = np.nonzero(seg.sum(axis=0) > 0)[0]
+            if nz.size == 0:
+                continue
+            bx0, bx1 = int(nz[0]), int(nz[-1]) + 1
+            area = max(1, (bx1 - bx0) * (be - bs))
+            cov = 0
+            for cx0, cy0, cx1, cy1 in covered:
+                ix = max(0, min(cx1, bx1) - max(cx0, bx0))
+                iy = max(0, min(cy1, be) - max(cy0, bs))
+                cov = max(cov, ix * iy)
+            if cov > area * 0.4:
+                continue
+            m = 4
+            cx0 = max(0, bx0 - m)
+            cy0 = max(0, bs - m)
+            cx1 = min(w, bx1 + m)
+            cy1 = min(h, be + m)
+            crop = np.ascontiguousarray(arr[cy0:cy1, cx0:cx1])
+            ch, cw = crop.shape[:2]
+            if cw < 4 or ch < 4:
+                continue
+            buf = crop.tobytes()
+            img = QImage(buf, cw, ch, cw * 3, QImage.Format_RGB888).copy()
+            img = img.scaled(cw * 2, ch * 2, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
+            try:
+                got = OcrEngine.recognize_blocks(img)
+            except Exception:
+                got = []
+            text = " ".join(str(b[1]) for b in got if str(b[1]).strip()).strip()
+            if not text:
+                continue
+            try:
+                new = translate(text, dst, src=src or None)
+            except Exception:
+                continue
+            if not new or new == text:
+                continue
+            out.append(
+                (
+                    QRect(
+                        int(round(cx0 / dpr)) + self.sel.left(),
+                        int(round(cy0 / dpr)) + self.sel.top(),
+                        max(4, int(round((cx1 - cx0) / dpr))),
+                        max(4, int(round((cy1 - cy0) / dpr))),
+                    ),
+                    new,
+                )
+            )
+        return out
+
     def _enter_text_mode(self):
         from ..ocr.engine import OcrEngine
 
@@ -1166,6 +1272,10 @@ class ShotOverlay(QWidget):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         QApplication.processEvents()
         try:
+            rows = list(rows) + self._leftover_rows(src_img, rows, dst, src)
+        except Exception:
+            pass
+        try:
             for r, text in rows:
                 t = (text or "").strip()
                 if not t:
@@ -1183,8 +1293,9 @@ class ShotOverlay(QWidget):
                     lb = pr
                 if lb[2] - lb[0] < 4 or lb[3] - lb[1] < 4:
                     lb = pr
-                er = (max(0, lb[0] - 3), max(0, lb[1] - 3),
-                      min(src_img.shape[1], lb[2] + 3), min(src_img.shape[0], lb[3] + 3))
+                pad = int(max(3, round(2 + 2 * dpr)))
+                er = (max(0, lb[0] - pad), max(0, lb[1] - pad),
+                      min(src_img.shape[1], lb[2] + pad), min(src_img.shape[0], lb[3] + pad))
                 style = retype_engine.analyze_region(src_img, er) or {}
                 style.setdefault("align", "left")
                 try:
@@ -1511,7 +1622,10 @@ class ShotOverlay(QWidget):
                 sub = src[max(0, pr[1]):pr[3], max(0, pr[0]):pr[2]]
                 if sub.size:
                     dpr = self.sel_dpr or 1.0
-                    got = OcrEngine.recognize_blocks(retype_engine.rgb_qimg(sub))
+                    probe = sub
+                    if lasso and len(lasso) >= 3:
+                        probe = self._lasso_mask_sub(sub, pr, lasso)
+                    got = OcrEngine.recognize_blocks(retype_engine.rgb_qimg(probe))
                     rows = []
                     for box, t, score in got:
                         bx, by, bw, bh = box
@@ -1545,6 +1659,32 @@ class ShotOverlay(QWidget):
         self.retype_panel.set_source(text)
         self._retype_preview()
         self.retype_panel.focus_text()
+
+    def _lasso_mask_sub(self, sub, pr, lasso):
+        dpr = self.sel_dpr or 1.0
+        pts = [
+            (
+                (float(p.x()) - self.sel.left()) * dpr - pr[0],
+                (float(p.y()) - self.sel.top()) * dpr - pr[1],
+            )
+            for p in lasso
+        ]
+        h, w = sub.shape[:2]
+        try:
+            from PIL import Image, ImageDraw
+
+            m = Image.new("L", (w, h), 0)
+            ImageDraw.Draw(m).polygon(pts, fill=255)
+            mask = np.array(m, dtype=np.uint8) > 0
+        except Exception:
+            return sub
+        if not mask.any():
+            return sub
+        out = sub.copy()
+        border = np.concatenate([out[0, :, :], out[-1, :, :], out[:, 0, :], out[:, -1, :]])
+        bg = np.median(border, axis=0)
+        out[~mask] = bg
+        return out
 
     def _retype_preview(self):
         if not self.retype_on or self.retype_region is None or self.retype_panel is None:
@@ -1621,9 +1761,20 @@ class ShotOverlay(QWidget):
             p.setRenderHint(QPainter.SmoothPixmapTransform, True)
             p.drawImage(lr.translated(self.sel.topLeft()), q)
         if self.retype_region is not None and self.retype_preview is None:
-            p.setPen(QPen(QColor(45, 108, 255, 220), 1, Qt.DashLine))
-            p.setBrush(Qt.NoBrush)
-            p.drawRect(self.retype_region)
+            if len(self.retype_lasso) >= 3:
+                from PySide6.QtGui import QPainterPath
+
+                path = QPainterPath(self.retype_lasso[0])
+                for pt in self.retype_lasso[1:]:
+                    path.lineTo(pt)
+                path.closeSubpath()
+                p.setPen(QPen(QColor(45, 108, 255, 240), 1.4, Qt.DashLine))
+                p.setBrush(QColor(45, 108, 255, 30))
+                p.drawPath(path)
+            else:
+                p.setPen(QPen(QColor(45, 108, 255, 220), 1, Qt.DashLine))
+                p.setBrush(Qt.NoBrush)
+                p.drawRect(self.retype_region)
         if self.retype_drag is not None:
             shape = self.retype_panel.shape() if self.retype_panel else "rect"
             r = self.retype_drag.normalized()
