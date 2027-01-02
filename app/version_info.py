@@ -1,2 +1,2 @@
-APP_VERSION = "1.2.8"
+APP_VERSION = "1.2.9"
 BUILD_SHA = "dev"
